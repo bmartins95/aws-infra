@@ -1,0 +1,13 @@
+{
+  "name": "aws-infra",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "deploy": "sst deploy",
+    "remove": "sst remove"
+  },
+  "devDependencies": {
+    "sst": "4.15.2",
+    "typescript": "^5"
+  }
+}
