@@ -1,74 +1,102 @@
-# Crypto Assist — monorepo guide
+# aws-infra — SST v4 multi-app infrastructure platform
 
-This repo has four projects sharing the same `backend/` API, deployed on AWS:
+This repo provisions and manages AWS resources for all apps. It is the single source of truth for shared infrastructure. Apps self-register by pushing YAML config files here and triggering this repo's pipeline.
 
-- **`shared/`** — Pure TypeScript (no framework, no build step). Contains the
-  types, formatters, and portfolio calculation logic used by both `web/` and
-  `mobile/`. Import from `@crypto-assist/shared` — each project resolves it via
-  its own path alias (see below).
-- **`web/`** — Vite + React + TanStack Router frontend, deployed to S3 + CloudFront.
-  Has its own `AGENTS.md` — read it when working inside `web/`.
-- **`backend/`** — Express 5 + TypeScript HTTP API, deployed to AWS Lambda via SST.
-  Validates Cognito JWTs and queries RDS directly. Has its own `AGENTS.md`
-  (Express 5 gotchas, app.ts/index.ts split, Lambda adapter).
-- **`mobile/`** — Expo SDK 54 + React Native. Uses expo-router (file-based routing)
-  and the same `backend/` API as `web/`. Has its own `AGENTS.md` — read it before
-  working inside `mobile/`.
+## What lives here
 
-Infrastructure (VPC, RDS, Cognito, S3 buckets) is managed in a separate `aws-infra`
-repo using SST v3. See [`MIGRATION_PLAN.md`](MIGRATION_PLAN.md) for the full
-architecture, auth flow, API contracts, and the phased migration checklist.
-See [`docs/aws-migration-guide.md`](docs/aws-migration-guide.md) for AWS account
-setup and the `aws-infra` project bootstrap guide.
-
-## Shared code (`shared/`)
-
-`shared/src/` exports three modules — all plain TypeScript, no runtime deps:
-
-| File | Exports |
-|------|---------|
-| `types.ts` | `Op`, `NewOp`, `Asset`, `MarketPrices`, `BackupPayload`, etc. |
-| `format.ts` | `fmt`, `fmtPct`, `fmtQty`, `fmtDate` |
-| `portfolio.ts` | `computePositions`, `collectAssets`, `computeTimeline`, etc. |
-
-**Resolution — no npm workspaces** (they caused root-level `node_modules`
-pollution and broke per-project installs):
-
-- `web/`: tsconfig `paths` + `resolve.alias` in `vite.config.ts` + vitest `resolve.alias`
-- `mobile/`: Metro `resolver.extraNodeModules` in `metro.config.js`
-
-Never install packages at the repo root.
-
-## Language convention
-
-Decided explicitly partway through this project: **code is in English, the
-product is in Portuguese.**
-
-- English: variable/field/type names, comments, API error messages, SQL
-  schema, commit messages, and internal docs (this file, `MIGRATION_PLAN.md`,
-  the per-project `AGENTS.md` files).
-- Portuguese: everything the end user actually sees — UI labels, buttons,
-  table headers, alert/toast messages. The app's audience is Brazilian and
-  values are in BRL; don't translate user-facing strings to English.
-- Exception: data values that happen to be Portuguese words (e.g. the
-  `Op.type` values `'Compra'`/`'Venda'`) are data, not code — leave them as
-  they are everywhere (DB check constraint, API payloads, UI).
-
-## Testing
-
-`web/` and `backend/` use Vitest. Run from inside each folder:
-
-```bash
-cd web && npm test       # Vitest + Testing Library (lib/ + components/)
-cd backend && npm test   # Vitest + Supertest (middleware/ + routes/)
+```
+apps/                  # one folder per registered app, one YAML per stage
+  crypto-assist/
+    dev.yaml
+    stg.yaml
+    prd.yaml
+stacks/
+  platform.ts          # VPC + RDS Aurora Serverless v2 (shared per stage)
+  app-stack.ts         # per-app: Cognito, S3, app clients — driven by YAML
+sst.config.ts          # entry point: reads all apps/ configs, calls stacks
+.github/workflows/
+  deploy.yml           # triggered by push to main OR repository_dispatch from app repos
 ```
 
-`mobile/` has no automated tests yet.
+## Deploying
 
-See `backend/AGENTS.md` for how the backend tests avoid needing a real
-Supabase project.
+```bash
+npm ci                           # install deps (js-yaml required)
+npx sst deploy --stage prod      # create or update all resources
+npx sst remove --stage prod      # DANGER: destroys everything (take RDS snapshot first)
+```
 
-## Environment variables
+Deployments are **idempotent** — Pulumi diffs desired vs actual state. Running deploy twice changes nothing if config hasn't changed.
 
-Each project has a `.env.example` — copy it to `.env`/`.env.local`, never commit real values.
-See `MIGRATION_PLAN.md` for the full list of env vars for each project (web, backend, mobile).
+## One-time migration steps (already-deployed prod)
+
+The first run of the restructured `sst.config.ts` will orphan the old `Auth` (Cognito) and `Backups` (S3) resources that were created before the multi-app refactor. Because `removal: "retain"` is set for `prod`, they are NOT deleted from AWS — they just become untracked. The new resources get proper names (e.g., `CryptoAssistPool`).
+
+Before running `sst deploy --stage prod` for the first time with the new code:
+
+1. **Store Google OAuth credentials in SSM** (one-time, per app):
+   ```bash
+   aws ssm put-parameter --name "/crypto-assist/prod/GoogleClientId" \
+     --value "<google-client-id>" \
+     --type SecureString --overwrite
+
+   aws ssm put-parameter --name "/crypto-assist/prod/GoogleClientSecret" \
+     --value "<google-client-secret>" \
+     --type SecureString --overwrite
+   ```
+
+2. **Release the Cognito domain** so the new pool can claim it:
+   ```bash
+   aws cognito-idp delete-user-pool-domain \
+     --domain crypto-assist \
+     --user-pool-id us-east-1_viyP4Jgbe
+   ```
+
+3. Run `npx sst deploy --stage prod`. The new `CryptoAssistPool` is created with proper SSM outputs. The old pool (`us-east-1_viyP4Jgbe`) remains in AWS but unmanaged — delete it manually once everything is verified.
+
+4. **Update Google Cloud Console** — add the new Cognito redirect URI:
+   `https://crypto-assist.auth.us-east-1.amazoncognito.com/oauth2/idpresponse`
+   (The domain stays the same since we re-used `crypto-assist` prefix.)
+
+## Adding a new app
+
+1. The new app repo creates `infra/dev.yaml`, `infra/stg.yaml`, `infra/prd.yaml` (see `aws-migration-guide.md` for the schema)
+2. The app pipeline pushes those YAMLs to `apps/<app-name>/` via GitHub API
+3. The app pipeline fires `repository_dispatch` to trigger this repo's pipeline
+4. This pipeline runs `sst deploy` — only the new app's resources are created
+5. Outputs are written to SSM Parameter Store under `/<app-name>/<stage>/`
+6. The app pipeline reads SSM and continues with deploying app code
+
+**No manual changes to this repo are needed to add a new app.**
+
+## SSM output paths
+
+| Path | Value |
+|---|---|
+| `/<app>/<stage>/CognitoUserPoolId` | Cognito User Pool ID |
+| `/<app>/<stage>/CognitoWebClientId` | Web app client ID |
+| `/<app>/<stage>/CognitoMobileClientId` | Mobile app client ID |
+| `/<app>/<stage>/CognitoDomain` | Cognito hosted UI domain |
+| `/<app>/<stage>/S3BackupBucket` | S3 bucket name |
+| `/platform/<stage>/DbHost` | RDS cluster endpoint |
+| `/platform/<stage>/DbSecretArn` | Secrets Manager ARN for DB credentials |
+
+## Stage naming
+
+- `dev` → development environment
+- `stg` → staging environment
+- `prod` → production (maps to `prd` in YAML stage field)
+
+## Safety rules
+
+- Never delete the prod stack without first creating a manual RDS snapshot
+- Cognito User Pools have deletion protection — removing a YAML does not delete the pool automatically
+- Google OAuth credentials live in SSM SecureString, never in YAML files
+- DB credentials live in Secrets Manager — never in `.env` files that could be committed
+
+## Cost notes
+
+- Aurora Serverless v2 scales to 0 ACU when idle ($0 during inactivity)
+- Cognito: free up to 50,000 MAU per user pool
+- SSM Parameter Store: standard parameters are free
+- Estimated platform cost: $5–25/month depending on DB usage

@@ -1,42 +1,53 @@
-# AWS Migration Guide
+# AWS Infrastructure Platform Guide
 
-This document covers everything that happens **outside** the `crypto-assist` repo:
-
-1. AWS account setup
-2. Creating and deploying the `aws-infra` shared infrastructure project
-
-Once the shared stack is deployed and its outputs are known (DB URL, Cognito pool ID, S3 bucket name), return to `MIGRATION_PLAN.md` to migrate the app itself.
+`aws-infra` is a shared infrastructure platform built with SST v4. It provisions and manages AWS resources for all apps automatically — a new app only needs to add YAML config files and trigger the pipeline.
 
 ---
 
-## Part 1 — AWS account setup
+## How it works
+
+```
+app repo pipeline
+  │
+  ├─ 1. push infra/prd.yaml → aws-infra/apps/<app-name>/prd.yaml  (via GitHub API)
+  ├─ 2. trigger aws-infra pipeline via repository_dispatch
+  │
+  │         aws-infra pipeline
+  │           ├─ sst deploy (idempotent — only creates what doesn't exist)
+  │           │    ├─ VPC + RDS cluster (shared, once per stage)
+  │           │    └─ per-app: Cognito User Pool, S3 bucket, app clients
+  │           └─ write outputs → SSM Parameter Store (/<app>/<stage>/*)
+  │
+  └─ 3. read SSM outputs → deploy app code (Lambda, S3/CloudFront)
+```
+
+Pulumi diffs desired state vs actual state on every run — existing resources are never recreated.
+
+---
+
+## Part 1 — One-time AWS account setup
 
 ### 1. Create an account
 
-Go to [aws.amazon.com](https://aws.amazon.com) and create an account. Use a dedicated email address.
+Go to [aws.amazon.com](https://aws.amazon.com) and create an account with a dedicated email address.
 
 ### 2. Secure the root account
 
-- Enable MFA on the root account immediately: IAM → Security credentials → Assign MFA device
-- Never create access keys for root — use it only for billing and account-level settings
+- Enable MFA on the root account: IAM → Security credentials → Assign MFA device
+- Never create access keys for root
 
 ### 3. Create a deployment IAM user
 
 1. IAM → Users → Create user → name: `deploy`
-2. Attach policy: `AdministratorAccess` (can be scoped down later)
-3. After creation: Security credentials → Create access key → select "CLI" use case → download the CSV
+2. Attach policy: `AdministratorAccess` (scope down later)
+3. Security credentials → Create access key → CLI use case → download CSV
 
 ### 4. Install and configure AWS CLI
 
 ```bash
-# macOS
-brew install awscli
-
 # Windows
 winget install Amazon.AWSCLI
-```
 
-```bash
 aws configure
 # AWS Access Key ID:     <from step 3>
 # AWS Secret Access Key: <from step 3>
@@ -46,246 +57,168 @@ aws configure
 
 Verify: `aws sts get-caller-identity` should return your account ID.
 
-### 5. Choose a region
-
-- `us-east-1` (N. Virginia) — lowest cost, all services available, good default
-- `sa-east-1` (São Paulo) — lower latency from Brazil, ~15–20% more expensive
-
-For a portfolio app with no strict latency requirements, `us-east-1` is the pragmatic choice.
-
----
-
-## Part 2 — Create the `aws-infra` project
-
-This is a new Git repository, separate from `crypto-assist`. It owns all shared AWS resources.
-
-### 1. Create the repo and bootstrap SST
+### 5. Bootstrap SST (one-time per AWS account)
 
 ```bash
-mkdir aws-infra && cd aws-infra
-git init
-npx sst@latest init
-# choose: TypeScript, no example
-```
-
-Then bootstrap SST in your AWS account (one-time operation — creates the S3 bucket SST uses for state):
-
-```bash
+cd aws-infra
 npx sst bootstrap
 ```
 
-### 2. Project structure
+This creates the S3 bucket SST uses to store Pulumi state.
+
+---
+
+## Part 2 — aws-infra project structure
 
 ```
 aws-infra/
-├── sst.config.ts        <- shared resources: RDS, Cognito, S3
+├── apps/
+│   └── crypto-assist/
+│       ├── dev.yaml
+│       ├── stg.yaml
+│       └── prd.yaml
+├── stacks/
+│   ├── platform.ts       # VPC + RDS cluster (shared per stage)
+│   └── app-stack.ts      # per-app resources driven by YAML config
+├── sst.config.ts
 ├── package.json
 ├── tsconfig.json
-└── AGENTS.md            <- copy template from Part 5 below
+└── .github/
+    └── workflows/
+        └── deploy.yml    # triggered by push to main OR repository_dispatch
 ```
-
-### 3. Define shared resources in `sst.config.ts`
-
-```typescript
-import { defineConfig } from "sst/config";
-
-export default defineConfig({
-  config(_input) {
-    return { name: "infra", region: "us-east-1" };
-  },
-  stacks(app) {
-    app.stack(function SharedStack({ stack }) {
-      // PostgreSQL — Aurora Serverless v2 scales to 0 ACU when idle
-      const db = new sst.aws.Postgres("MainDb", {
-        scaling: { min: "0 ACU", max: "4 ACU" },
-      });
-
-      // S3 bucket for app backups
-      const bucket = new sst.aws.Bucket("Backups");
-
-      // Cognito User Pool
-      const auth = new sst.aws.CognitoUserPool("Auth", {
-        usernames: ["email"],
-      });
-
-      stack.addOutputs({
-        DbUrl: db.url,
-        BucketName: bucket.name,
-        UserPoolId: auth.id,
-      });
-    });
-  },
-});
-```
-
-> **Aurora Serverless v2 vs RDS t3.micro:**
-> Aurora scales to 0 when idle (billing stops), which fits the $25/month budget well across two low-traffic apps. A fixed `t3.micro` RDS instance is ~$15/month always-on and has more predictable latency. Choose Aurora if the apps are mostly idle; choose t3.micro for consistent response times.
-
-### 4. Deploy the shared stack
-
-```bash
-npx sst deploy --stage prod
-```
-
-Note the outputs printed at the end — you need `DbUrl`, `BucketName`, and `UserPoolId` for the app env vars.
 
 ---
 
-## Part 3 — Configure Cognito
+## Part 3 — App YAML config format
 
-### 1. Add Google as an identity provider
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com) → APIs & Services → Credentials
-2. Edit the existing OAuth 2.0 client (the one previously used with Supabase)
-3. Add Authorized redirect URI: `https://<your-cognito-domain>.auth.us-east-1.amazoncognito.com/oauth2/idpresponse`
-4. In AWS Console → Cognito → your User Pool → Sign-in experience → Federated identity provider sign-in → Add an IdP → Google
-5. Enter Google client ID and secret
-6. Attribute mapping: `email` → `email`
-
-### 2. Enable the Cognito hosted UI domain
-
-Cognito → App integration → Domain → Create Cognito domain:
-- Pick `your-app-name.auth.us-east-1.amazoncognito.com` (free subdomain)
-- Or attach a custom domain (requires an ACM certificate in `us-east-1`)
-
-### 3. Create app clients
-
-Cognito → App integration → App clients → Create app client:
-
-**Web client** (`crypto-assist-web`):
-- Auth flows: `ALLOW_USER_PASSWORD_AUTH`, `ALLOW_REFRESH_TOKEN_AUTH`
-- OAuth 2.0 grant type: Authorization code (PKCE)
-- Callback URLs: `http://localhost:5173/callback`, `https://yourdomain.com/callback`
-- Sign-out URLs: `http://localhost:5173`, `https://yourdomain.com`
-- Identity providers: Cognito user pool + Google
-
-**Mobile client** (`crypto-assist-mobile`):
-- No client secret (public client)
-- OAuth 2.0 grant type: Authorization code (PKCE)
-- Callback URLs: `crypto-assist://callback` (your Expo scheme)
-- Identity providers: Cognito user pool + Google
-
----
-
-## Part 4 — GitHub Actions for crypto-assist
-
-Add `.github/workflows/deploy.yml` to the `crypto-assist` repo after the migration:
+Each app has one YAML file per environment inside `aws-infra/apps/<app-name>/`:
 
 ```yaml
-name: Deploy
+# aws-infra/apps/my-app/prd.yaml
+name: my-app
+stage: prd
 
-on:
-  push:
-    branches: [master]
+cognito:
+  domain: my-app                     # → my-app.auth.us-east-1.amazoncognito.com
+  googleEnabled: true                 # requires GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET in SSM
+  web:
+    callbackUrls:
+      - https://dxxxxxxxxx.cloudfront.net/callback
+      - http://localhost:5173/callback
+    logoutUrls:
+      - https://dxxxxxxxxx.cloudfront.net
+      - http://localhost:5173
+  mobile:
+    callbackUrls:
+      - my-app://callback
+    logoutUrls:
+      - my-app://logout
 
-jobs:
-  test-and-deploy-backend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 20 }
-      - run: npm ci
-        working-directory: backend
-      - run: npm test
-        working-directory: backend
-      - name: Deploy to Lambda
-        working-directory: backend
-        run: npx sst deploy --stage prod
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION: us-east-1
+database:
+  name: my_app                        # database created within the shared RDS cluster
 
-  test-and-deploy-web:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 20 }
-      - run: npm ci
-        working-directory: web
-      - run: npm test
-        working-directory: web
-      - run: npm run build
-        working-directory: web
-        env:
-          VITE_COGNITO_USER_POOL_ID: ${{ secrets.COGNITO_USER_POOL_ID }}
-          VITE_COGNITO_CLIENT_ID: ${{ secrets.COGNITO_WEB_CLIENT_ID }}
-          VITE_COGNITO_DOMAIN: ${{ secrets.COGNITO_DOMAIN }}
-          VITE_BACKEND_URL: ${{ secrets.BACKEND_URL }}
-      - name: Sync to S3
-        run: aws s3 sync web/dist s3://${{ secrets.WEB_BUCKET }} --delete
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION: us-east-1
-      - name: Invalidate CloudFront cache
-        run: aws cloudfront create-invalidation --distribution-id ${{ secrets.CF_DISTRIBUTION_ID }} --paths "/*"
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION: us-east-1
+storage:
+  backupBucket: true                  # creates an S3 bucket for the app
 ```
 
-**Required GitHub secrets** (Settings → Secrets → Actions):
-
-| Secret | Where to get it |
-|--------|-----------------|
-| `AWS_ACCESS_KEY_ID` | IAM user credentials |
-| `AWS_SECRET_ACCESS_KEY` | IAM user credentials |
-| `COGNITO_USER_POOL_ID` | `aws-infra` stack output |
-| `COGNITO_WEB_CLIENT_ID` | Cognito → App clients |
-| `COGNITO_DOMAIN` | Cognito → App integration → Domain |
-| `BACKEND_URL` | Lambda function URL (from `sst deploy` output) |
-| `WEB_BUCKET` | S3 bucket name for the web frontend |
-| `CF_DISTRIBUTION_ID` | CloudFront distribution ID for the web frontend |
+> Google OAuth credentials (client ID + secret) are **never** in YAML. Store them in SSM Parameter Store under `/<app-name>/<stage>/GoogleClientId` and `/<app-name>/<stage>/GoogleClientSecret`, then reference them from the pipeline.
 
 ---
 
-## Part 5 — AGENTS.md template for `aws-infra`
+## Part 4 — SSM Parameter Store output convention
 
-Copy this into `aws-infra/AGENTS.md`:
+After every deploy, aws-infra writes the following keys to SSM:
 
-```markdown
-# aws-infra — SST v3 shared infrastructure
+| SSM Path | Value |
+|---|---|
+| `/<app>/<stage>/CognitoUserPoolId` | Cognito User Pool ID |
+| `/<app>/<stage>/CognitoUserPoolArn` | Cognito User Pool ARN |
+| `/<app>/<stage>/CognitoWebClientId` | Web app client ID |
+| `/<app>/<stage>/CognitoMobileClientId` | Mobile app client ID |
+| `/<app>/<stage>/CognitoDomain` | Full Cognito hosted UI domain |
+| `/<app>/<stage>/S3BackupBucket` | S3 bucket name (if storage.backupBucket: true) |
+| `/platform/<stage>/DbHost` | RDS cluster endpoint |
+| `/platform/<stage>/DbPort` | RDS port (5432) |
+| `/platform/<stage>/DbSecretArn` | ARN of the Secrets Manager secret with DB credentials |
 
-This repo defines all shared AWS resources used by crypto-assist and any future apps.
-Deploy this **before** deploying individual apps.
-
-## What lives here
-
-- `sst.config.ts` — single stack: RDS PostgreSQL, Cognito User Pool, S3 backup bucket
-- All resources are tagged and namespaced under `infra-<stage>`
-
-## Deploying
-
+App pipelines read these values with:
 ```bash
-npx sst deploy --stage prod      # create or update the shared stack
-npx sst remove --stage prod      # destroy (only do this intentionally; take DB snapshot first)
+aws ssm get-parameter --name "/my-app/prd/CognitoUserPoolId" --query "Parameter.Value" --output text
 ```
 
-## Adding a new app
+---
 
-1. In the new app's repo: `npm install sst`
-2. Create `sst.config.ts` in the app root; link shared outputs:
-   ```typescript
-   import { Resource } from "sst";
-   // Resource.MainDb.url, Resource.Auth.id, Resource.Backups.name
+## Part 5 — Adding a new app
+
+### In the new app repo
+
+1. Create `infra/dev.yaml`, `infra/stg.yaml`, `infra/prd.yaml` following the schema above
+2. Store Google OAuth credentials in SSM (if using Google sign-in):
+   ```bash
+   aws ssm put-parameter --name "/my-app/prd/GoogleClientId" --value "xxxx.apps.googleusercontent.com" --type SecureString
+   aws ssm put-parameter --name "/my-app/prd/GoogleClientSecret" --value "GOCSPX-xxx" --type SecureString
    ```
-3. `npx sst deploy --stage prod` deploys the app stack; it reads shared outputs via SST resource linking.
+3. Add the pipeline workflow to the app repo (see Part 6 below)
+4. Add GitHub secret `INFRA_GITHUB_TOKEN` — a PAT with `contents:write` and `actions:write` on the `aws-infra` repo
+
+### What happens automatically
+
+The app pipeline pushes the YAML files to `aws-infra/apps/<app-name>/` and fires a `repository_dispatch`. The aws-infra pipeline provisions the Cognito User Pool, S3 bucket, and app clients, then writes all IDs to SSM. The app pipeline reads SSM and proceeds with deploying the app code.
+
+---
+
+## Part 6 — GitHub Actions workflows
+
+### aws-infra pipeline (`.github/workflows/deploy.yml` in this repo)
+
+Triggered by:
+- Push to `main` (full redeploy of all registered apps)
+- `repository_dispatch` with `event_type: deploy-app` and `client_payload.app` set to the app name
+
+### App pipeline template
+
+Each app repo includes a workflow that:
+1. Runs tests
+2. Pushes `infra/<stage>.yaml` to `aws-infra/apps/<app-name>/`
+3. Fires `repository_dispatch` to `aws-infra`
+4. Waits for aws-infra pipeline to complete
+5. Reads SSM outputs
+6. Deploys app code (Lambda + S3/CloudFront)
+
+See the `crypto-assist` repo for the reference implementation.
+
+---
+
+## Part 7 — Deployed resources (prod)
+
+> Current prod state as of 2026-06-23
+
+| Resource | Value |
+|---|---|
+| RDS Cluster | `infra-prod-maindbcluster-baeusako` |
+| RDS Endpoint | `infra-prod-maindbcluster-baeusako.cluster-c2pa2kiqykts.us-east-1.rds.amazonaws.com` |
+| RDS Credentials | Secrets Manager: `rds!cluster-06de2a7d-3128-4d7a-b76b-c23c28d68b8a` |
+| S3 Backup Bucket | `infra-prod-backupsbucket-onzmeohh` |
+| **crypto-assist** Cognito User Pool | `us-east-1_viyP4Jgbe` |
+| **crypto-assist** Cognito Domain | `crypto-assist.auth.us-east-1.amazoncognito.com` |
+| **crypto-assist** Web Client ID | `6kgjpokpsck99tu7phcakmi84k` |
+| **crypto-assist** Mobile Client ID | `349nucuq3lupb0p9je5ihrudn6` |
+
+---
 
 ## Cost notes
 
-- Aurora Serverless v2 bills per ACU-hour and scales to 0 when idle — $0 during inactivity
-- Cognito: free up to 50,000 MAU
+- Aurora Serverless v2 scales to 0 ACU when idle — $0 during inactivity
+- Cognito: free up to 50,000 MAU per user pool
 - S3: negligible at small scale
-- Estimated shared cost: $5–25/month depending on DB usage
+- SSM Parameter Store: free tier covers standard parameters
+- Estimated platform cost: $5–25/month depending on DB usage
 
-## Stack names
+---
 
-- `infra-prod` — production
-- `infra-dev` — optional dev/staging environment
+## Safety rules
 
-Never delete the prod stack without first creating a manual RDS snapshot.
-```
+- Never run `sst remove --stage prod` without first creating a manual RDS snapshot
+- Cognito User Pools have deletion protection enabled — removing a YAML file does not delete the pool
+- DB credentials live in Secrets Manager — never copy them into env files that get committed
