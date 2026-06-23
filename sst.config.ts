@@ -1,25 +1,5 @@
 /// <reference path=".sst/platform/config.d.ts" />
 
-import { readFileSync, existsSync, readdirSync } from "fs";
-import { join } from "path";
-import { load as loadYaml } from "js-yaml";
-import { createPlatform } from "./stacks/platform";
-import { createAppStack, type AppConfig } from "./stacks/app-stack";
-
-function loadAppConfigs(stage: string): AppConfig[] {
-  const appsDir = join(process.cwd(), "apps");
-  if (!existsSync(appsDir)) return [];
-
-  const configs: AppConfig[] = [];
-  for (const appName of readdirSync(appsDir)) {
-    const yamlPath = join(appsDir, appName, `${stage}.yaml`);
-    if (existsSync(yamlPath)) {
-      configs.push(loadYaml(readFileSync(yamlPath, "utf-8")) as AppConfig);
-    }
-  }
-  return configs;
-}
-
 export default $config({
   app(input) {
     return {
@@ -30,13 +10,25 @@ export default $config({
     };
   },
   async run() {
+    const { readFileSync, existsSync, readdirSync } = await import("fs");
+    const { join } = await import("path");
+    const { load: loadYaml } = await import("js-yaml");
+    const { createPlatform } = await import("./stacks/platform");
+    const { createAppStack } = await import("./stacks/app-stack");
+
     const stage = $app.stage;
 
     createPlatform(stage);
 
-    const configs = loadAppConfigs(stage);
-    for (const config of configs) {
-      createAppStack(config, stage);
+    const appsDir = join(process.cwd(), "apps");
+    if (existsSync(appsDir)) {
+      for (const appName of readdirSync(appsDir)) {
+        const yamlPath = join(appsDir, appName, `${stage}.yaml`);
+        if (existsSync(yamlPath)) {
+          const config = loadYaml(readFileSync(yamlPath, "utf-8")) as Parameters<typeof createAppStack>[0];
+          createAppStack(config, stage);
+        }
+      }
     }
   },
 });
