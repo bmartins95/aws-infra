@@ -74,7 +74,7 @@ The shared pipeline logic lives in `bmartins95/aws-shared-pipeline`. App repos c
 
 ```yaml
 register-infra:
-  uses: bmartins95/aws-shared-pipeline/.github/workflows/register-infra.yml@main
+  uses: bmartins95/aws-shared-pipeline/.github/workflows/register-infra.yml@master
   with:
     app_name: my-app
     stage: prod
