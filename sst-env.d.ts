@@ -6,13 +6,23 @@
 
 declare module "sst" {
   export interface Resource {
-    "Auth": {
+    "CryptoAssistBackups": {
+      "name": string
+      "type": "sst.aws.Bucket"
+    }
+    "CryptoAssistMobile": {
+      "id": string
+      "secret": string
+      "type": "sst.aws.CognitoUserPoolClient"
+    }
+    "CryptoAssistPool": {
       "id": string
       "type": "sst.aws.CognitoUserPool"
     }
-    "Backups": {
-      "name": string
-      "type": "sst.aws.Bucket"
+    "CryptoAssistWeb": {
+      "id": string
+      "secret": string
+      "type": "sst.aws.CognitoUserPoolClient"
     }
     "MainDb": {
       "clusterArn": string
