@@ -60,14 +60,27 @@ Before running `sst deploy --stage prod` for the first time with the new code:
 
 ## Adding a new app
 
-1. The new app repo creates `infra/dev.yaml`, `infra/stg.yaml`, `infra/prd.yaml` (see `aws-migration-guide.md` for the schema)
-2. The app pipeline pushes those YAMLs to `apps/<app-name>/` via GitHub API
-3. The app pipeline fires `repository_dispatch` to trigger this repo's pipeline
-4. This pipeline runs `sst deploy` — only the new app's resources are created
-5. Outputs are written to SSM Parameter Store under `/<app-name>/<stage>/`
-6. The app pipeline reads SSM and continues with deploying app code
+1. The new app repo creates `infra/{stage}.yaml` (see schema below)
+2. The app's GitHub pipeline calls the reusable workflow from `bmartins95/aws-shared-pipeline` — it handles pushing the YAML, triggering this repo, and waiting
+3. This pipeline runs `sst deploy` — only the new app's resources are created
+4. Outputs are written to SSM Parameter Store under `/<app-name>/<stage>/`
+5. The app pipeline reads SSM and continues with deploying app code
 
 **No manual changes to this repo are needed to add a new app.**
+
+### Reusable pipeline
+
+The shared pipeline logic lives in `bmartins95/aws-shared-pipeline`. App repos call it with:
+
+```yaml
+register-infra:
+  uses: bmartins95/aws-shared-pipeline/.github/workflows/register-infra.yml@main
+  with:
+    app_name: my-app
+    stage: prod
+  secrets:
+    infra_github_token: ${{ secrets.INFRA_GITHUB_TOKEN }}
+```
 
 ## SSM output paths
 
