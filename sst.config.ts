@@ -1,32 +1,42 @@
 /// <reference path=".sst/platform/config.d.ts" />
 
+import { readFileSync, existsSync, readdirSync } from "fs";
+import { join } from "path";
+import { load as loadYaml } from "js-yaml";
+import { createPlatform } from "./stacks/platform";
+import { createAppStack, type AppConfig } from "./stacks/app-stack";
+
+function loadAppConfigs(stage: string): AppConfig[] {
+  const appsDir = join(process.cwd(), "apps");
+  if (!existsSync(appsDir)) return [];
+
+  const configs: AppConfig[] = [];
+  for (const appName of readdirSync(appsDir)) {
+    const yamlPath = join(appsDir, appName, `${stage}.yaml`);
+    if (existsSync(yamlPath)) {
+      configs.push(loadYaml(readFileSync(yamlPath, "utf-8")) as AppConfig);
+    }
+  }
+  return configs;
+}
+
 export default $config({
   app(input) {
     return {
       name: "infra",
-      removal: input?.stage === "production" ? "retain" : "remove",
-      protect: ["production"].includes(input?.stage),
+      removal: input?.stage === "prod" ? "retain" : "remove",
+      protect: input?.stage === "prod",
       home: "aws",
     };
   },
   async run() {
-    const vpc = new sst.aws.Vpc("MainVpc");
+    const stage = $app.stage;
 
-    const db = new sst.aws.Postgres.v1("MainDb", {
-      vpc,
-      scaling: { min: "0 ACU", max: "4 ACU" },
-    });
+    createPlatform(stage);
 
-    const bucket = new sst.aws.Bucket("Backups");
-
-    const auth = new sst.aws.CognitoUserPool("Auth", {
-      usernames: ["email"],
-    });
-
-    return {
-      DbUrl: db.url,
-      BucketName: bucket.name,
-      UserPoolId: auth.id,
-    };
+    const configs = loadAppConfigs(stage);
+    for (const config of configs) {
+      createAppStack(config, stage);
+    }
   },
 });
