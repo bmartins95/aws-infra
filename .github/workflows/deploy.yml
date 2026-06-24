@@ -1,10 +1,12 @@
 name: Deploy infrastructure
 
 on:
-  push:
-    branches: [master]
   repository_dispatch:
     types: [deploy-app]
+
+concurrency:
+  group: aws-infra-deploy
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -30,4 +32,4 @@ jobs:
           aws-region: us-east-1
 
       - name: Deploy
-        run: npx sst deploy --stage ${{ github.event.client_payload.stage || 'prod' }}
+        run: npx sst deploy --stage ${{ github.event.client_payload.stage }}
