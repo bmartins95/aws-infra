@@ -78,8 +78,7 @@ register-infra:
   with:
     app_name: my-app
     stage: prod
-  secrets:
-    infra_github_token: ${{ secrets.INFRA_GITHUB_TOKEN }}
+  secrets: inherit
 ```
 
 ## SSM output paths
@@ -90,7 +89,10 @@ register-infra:
 | `/<app>/<stage>/CognitoWebClientId` | Web app client ID |
 | `/<app>/<stage>/CognitoMobileClientId` | Mobile app client ID |
 | `/<app>/<stage>/CognitoDomain` | Cognito hosted UI domain |
-| `/<app>/<stage>/S3BackupBucket` | S3 bucket name |
+| `/<app>/<stage>/S3BackupBucket` | S3 backup bucket name (if `storage.backupBucket: true`) |
+| `/<app>/<stage>/WebBucketName` | S3 web assets bucket name (if `web.cloudFront: true`) |
+| `/<app>/<stage>/WebDistributionId` | CloudFront distribution ID (if `web.cloudFront: true`) |
+| `/<app>/<stage>/WebUrl` | CloudFront URL, e.g. `https://dxxx.cloudfront.net` (if `web.cloudFront: true`) |
 | `/platform/<stage>/DbHost` | RDS cluster endpoint |
 | `/platform/<stage>/DbSecretArn` | Secrets Manager ARN for DB credentials |
 
@@ -99,6 +101,33 @@ register-infra:
 - `dev` → development environment
 - `stg` → staging environment
 - `prod` → production (maps to `prd` in YAML stage field)
+
+## YAML config schema
+
+```yaml
+name: my-app
+cognito:
+  domain: my-app            # Cognito hosted UI domain prefix
+  googleEnabled: false      # requires SSM: /<app>/<stage>/GoogleClientId + GoogleClientSecret
+  web:
+    callbackUrls:
+      - https://dxxx.cloudfront.net/callback  # add after first deploy
+      - http://localhost:5173/callback
+    logoutUrls:
+      - https://dxxx.cloudfront.net
+      - http://localhost:5173
+  mobile:
+    callbackUrls:
+      - my-app://callback
+    logoutUrls:
+      - my-app://logout
+storage:
+  backupBucket: true        # creates a private S3 bucket
+web:
+  cloudFront: true          # creates S3 + CloudFront distribution for the web SPA
+```
+
+**CloudFront two-step setup:** The first deploy creates the CloudFront distribution and writes its URL to SSM `/<app>/<stage>/WebUrl`. After that first deploy, read the URL and add it to `cognito.web.callbackUrls` / `logoutUrls` in the YAML, then push again to update the Cognito client.
 
 ## Safety rules
 
