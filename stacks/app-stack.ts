@@ -15,6 +15,9 @@ export interface AppConfig {
   storage?: {
     backupBucket?: boolean;
   };
+  web?: {
+    cloudFront?: boolean;
+  };
 }
 
 function toPascalCase(str: string): string {
@@ -134,4 +137,90 @@ export function createAppStack(config: AppConfig, stage: string) {
     });
   }
 
+  if (config.web?.cloudFront) {
+    const webAssets = new aws.s3.BucketV2(`${prefix}WebAssets`, {
+      forceDestroy: stage !== "prod",
+    });
+
+    new aws.s3.BucketPublicAccessBlock(`${prefix}WebAssetsPublicAccess`, {
+      bucket: webAssets.id,
+      blockPublicAcls: true,
+      blockPublicPolicy: true,
+      ignorePublicAcls: true,
+      restrictPublicBuckets: true,
+    });
+
+    const oac = new aws.cloudfront.OriginAccessControl(`${prefix}WebOac`, {
+      originAccessControlOriginType: "s3",
+      signingBehavior: "always",
+      signingProtocol: "sigv4",
+    });
+
+    const distribution = new aws.cloudfront.Distribution(`${prefix}WebCdn`, {
+      enabled: true,
+      defaultRootObject: "index.html",
+      priceClass: "PriceClass_200",
+      origins: [{
+        domainName: webAssets.bucketRegionalDomainName,
+        originId: "s3",
+        originAccessControlId: oac.id,
+      }],
+      defaultCacheBehavior: {
+        targetOriginId: "s3",
+        viewerProtocolPolicy: "redirect-to-https",
+        allowedMethods: ["GET", "HEAD", "OPTIONS"],
+        cachedMethods: ["GET", "HEAD"],
+        cachePolicyId: "658327ea-f89d-4fab-a63d-7e88639e58f6", // CachingOptimized
+      },
+      customErrorResponses: [
+        { errorCode: 403, responseCode: 200, responsePagePath: "/index.html" },
+        { errorCode: 404, responseCode: 200, responsePagePath: "/index.html" },
+      ],
+      restrictions: {
+        geoRestriction: { restrictionType: "none" },
+      },
+      viewerCertificate: {
+        cloudfrontDefaultCertificate: true,
+      },
+    });
+
+    new aws.s3.BucketPolicy(`${prefix}WebAssetPolicy`, {
+      bucket: webAssets.id,
+      policy: $util.jsonStringify({
+        Version: "2012-10-17",
+        Statement: [{
+          Effect: "Allow",
+          Principal: { Service: "cloudfront.amazonaws.com" },
+          Action: "s3:GetObject",
+          Resource: $util.interpolate`${webAssets.arn}/*`,
+          Condition: {
+            StringEquals: {
+              "AWS:SourceArn": distribution.arn,
+            },
+          },
+        }],
+      }),
+    });
+
+    new aws.ssm.Parameter(`${prefix}WebBucketName`, {
+      name: `${paramBase}/WebBucketName`,
+      type: "String",
+      value: webAssets.bucket,
+      overwrite: true,
+    });
+
+    new aws.ssm.Parameter(`${prefix}WebDistributionId`, {
+      name: `${paramBase}/WebDistributionId`,
+      type: "String",
+      value: distribution.id,
+      overwrite: true,
+    });
+
+    new aws.ssm.Parameter(`${prefix}WebUrl`, {
+      name: `${paramBase}/WebUrl`,
+      type: "String",
+      value: $util.interpolate`https://${distribution.domainName}`,
+      overwrite: true,
+    });
+  }
 }
