@@ -33,7 +33,10 @@ export function createAppStack(config: AppConfig, stage: string) {
     domain: { prefix: config.cognito.domain },
   });
 
-  let googleIdP: ReturnType<typeof pool.addIdentityProvider> | undefined;
+  // SST's pool.addIdentityProvider() has a bug in v4 where it records the resource in
+  // Pulumi state but the AWS API call does not actually create the IdP in the pool.
+  // Using aws.cognito.IdentityProvider directly works correctly.
+  let googleProviderName: $util.Output<string> | undefined;
   if (config.cognito.googleEnabled) {
     const clientId = aws.ssm.getParameterOutput({
       name: `${paramBase}/GoogleClientId`,
@@ -44,23 +47,30 @@ export function createAppStack(config: AppConfig, stage: string) {
       withDecryption: true,
     });
 
-    googleIdP = pool.addIdentityProvider("Google", {
-      type: "google",
-      details: {
-        authorize_scopes: "email profile openid",
+    const googleIdP = new aws.cognito.IdentityProvider(`${prefix}GoogleIdP`, {
+      userPoolId: pool.id,
+      providerName: "Google",
+      providerType: "Google",
+      providerDetails: {
         client_id: clientId.value,
         client_secret: clientSecret.value,
+        authorize_scopes: "email profile openid",
       },
-      attributes: {
+      attributeMapping: {
         email: "email",
         name: "name",
         username: "sub",
       },
     });
+    googleProviderName = googleIdP.providerName;
   }
 
+  const providers = googleProviderName
+    ? $util.all([googleProviderName]).apply(([g]) => [g, "COGNITO"])
+    : ["COGNITO"];
+
   const webClient = pool.addClient(`${prefix}Web`, {
-    providers: googleIdP ? [googleIdP.providerName, "COGNITO"] : ["COGNITO"],
+    providers,
     callbackUrls: config.cognito.web.callbackUrls,
     transform: {
       client: (args) => {
@@ -73,7 +83,7 @@ export function createAppStack(config: AppConfig, stage: string) {
   if (config.cognito.mobile) {
     const mobile = config.cognito.mobile;
     mobileClient = pool.addClient(`${prefix}Mobile`, {
-      providers: googleIdP ? [googleIdP.providerName, "COGNITO"] : ["COGNITO"],
+      providers,
       callbackUrls: mobile.callbackUrls,
       transform: {
         client: (args) => {
