@@ -33,10 +33,11 @@ export function createAppStack(config: AppConfig, stage: string) {
     domain: { prefix: config.cognito.domain },
   });
 
-  // SST's pool.addIdentityProvider() has a bug in v4 where it records the resource in
-  // Pulumi state but the AWS API call does not actually create the IdP in the pool.
-  // Using aws.cognito.IdentityProvider directly works correctly.
-  let googleProviderName: $util.Output<string> | undefined;
+  // SST's pool.addIdentityProvider() has a bug in v4 where it logs "Created" in Pulumi
+  // state but the AWS API call never lands. Using aws.cognito.IdentityProvider directly
+  // works correctly. Passing providerName (an Output<string>) into the providers array
+  // also gives Pulumi an implicit dependency so the IdP is created before the clients.
+  let googleIdP: aws.cognito.IdentityProvider | undefined;
   if (config.cognito.googleEnabled) {
     const clientId = aws.ssm.getParameterOutput({
       name: `${paramBase}/GoogleClientId`,
@@ -47,7 +48,7 @@ export function createAppStack(config: AppConfig, stage: string) {
       withDecryption: true,
     });
 
-    const googleIdP = new aws.cognito.IdentityProvider(`${prefix}GoogleIdP`, {
+    googleIdP = new aws.cognito.IdentityProvider(`${prefix}GoogleIdP`, {
       userPoolId: pool.id,
       providerName: "Google",
       providerType: "Google",
@@ -62,11 +63,12 @@ export function createAppStack(config: AppConfig, stage: string) {
         username: "sub",
       },
     });
-    googleProviderName = googleIdP.providerName;
   }
 
-  const providers = googleProviderName
-    ? $util.all([googleProviderName]).apply(([g]) => [g, "COGNITO"])
+  // googleIdP.providerName is Output<string> — keeps the array as Input<string>[]
+  // which pool.addClient() expects, and establishes the dependency automatically.
+  const providers = googleIdP
+    ? [googleIdP.providerName, "COGNITO"]
     : ["COGNITO"];
 
   const webClient = pool.addClient(`${prefix}Web`, {
