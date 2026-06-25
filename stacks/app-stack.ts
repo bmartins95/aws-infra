@@ -62,6 +62,12 @@ export function createAppStack(config: AppConfig, stage: string) {
         name: "name",
         username: "sub",
       },
+    }, {
+      // Prod state has this resource under the old SST-wrapper URN (sst:aws:CognitoIdentityProvider
+      // parent). The alias tells Pulumi they are the same physical resource → UPDATE instead of
+      // CREATE+DELETE, avoiding DuplicateProviderException. Safe no-op on stages where the new
+      // URN already exists in state.
+      aliases: [`urn:pulumi:${stage}::infra::sst:aws:CognitoIdentityProvider$aws:cognito/identityProvider:IdentityProvider::GoogleIdentityProvider`],
     });
   }
 
