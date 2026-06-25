@@ -129,6 +129,37 @@ web:
 
 **CloudFront two-step setup:** The first deploy creates the CloudFront distribution and writes its URL to SSM `/<app>/<stage>/WebUrl`. After that first deploy, read the URL and add it to `cognito.web.callbackUrls` / `logoutUrls` in the YAML, then push again to update the Cognito client.
 
+## Known SST v4 bugs and workarounds
+
+### `pool.addIdentityProvider()` does not create the AWS resource
+
+SST v4 (confirmed up to 4.15.2) has a bug where `pool.addIdentityProvider()` logs "Created" in the Pulumi output but never calls the AWS API. The identity provider will not exist in the pool.
+
+**Workaround:** use `aws.cognito.IdentityProvider` directly and reference its `.providerName` Output in the providers array — this also establishes the implicit Pulumi dependency so the IdP is created before the clients:
+
+```typescript
+const googleIdP = new aws.cognito.IdentityProvider(`${prefix}GoogleIdP`, {
+  userPoolId: pool.id,
+  providerName: "Google",
+  providerType: "Google",
+  providerDetails: { client_id: clientId.value, client_secret: clientSecret.value, authorize_scopes: "email profile openid" },
+  attributeMapping: { email: "email", name: "name", username: "sub" },
+});
+const providers = googleIdP ? [googleIdP.providerName, "COGNITO"] : ["COGNITO"];
+```
+
+This pattern is already in `stacks/app-stack.ts`. Do not revert to `pool.addIdentityProvider()`.
+
+### Google OAuth per-stage setup
+
+To enable Google login for a stage:
+1. Store credentials in SSM: `/crypto-assist/{stage}/GoogleClientId` and `GoogleClientSecret` (SecureString)
+2. Set `googleEnabled: true` in the stage YAML
+3. Add the Cognito callback URL to Google Cloud Console **Authorized Redirect URIs**:
+   `https://{cognito-domain}.auth.us-east-1.amazoncognito.com/oauth2/idpresponse`
+   - dev: `https://crypto-assist-dev.auth.us-east-1.amazoncognito.com/oauth2/idpresponse` ✅ (done)
+   - prod: `https://crypto-assist.auth.us-east-1.amazoncognito.com/oauth2/idpresponse` ✅ (done)
+
 ## Safety rules
 
 - Never delete the prod stack without first creating a manual RDS snapshot
