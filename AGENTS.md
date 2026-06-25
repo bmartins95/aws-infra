@@ -141,4 +141,7 @@ web:
 - Aurora Serverless v2 scales to 0 ACU when idle ($0 during inactivity)
 - Cognito: free up to 50,000 MAU per user pool
 - SSM Parameter Store: standard parameters are free
-- Estimated platform cost: $5–25/month depending on DB usage
+- NAT instance (`nat: "ec2"`, t4g.nano): ~$3–4/month. Gives private-subnet Lambdas
+  outbound internet (Cognito JWKS, CoinGecko, Secrets Manager). A managed NAT Gateway
+  would be ~$32/month — the EC2 NAT instance is the cost-conscious choice for this platform.
+- Estimated platform cost: $8–30/month depending on DB usage
