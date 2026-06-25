@@ -160,6 +160,31 @@ To enable Google login for a stage:
    - dev: `https://crypto-assist-dev.auth.us-east-1.amazoncognito.com/oauth2/idpresponse` ✅ (done)
    - prod: `https://crypto-assist.auth.us-east-1.amazoncognito.com/oauth2/idpresponse` ✅ (done)
 
+### `sst state repair` exits with code 1 when there is nothing to repair
+
+`sst state repair` exits non-zero even when it reports "No changes made". Always append `|| true` so CI does not fail when the state is already clean:
+
+```yaml
+- name: Repair state
+  run: npx sst state repair --stage ${{ github.event.client_payload.stage }} || true
+```
+
+This is already handled in `.github/workflows/deploy.yml`.
+
+### Renaming a Pulumi resource without recreating it (use `aliases`)
+
+If you rename a resource in code (or change its parent path in the URN), Pulumi treats it as DELETE + CREATE, which fails if the AWS resource already exists. Use the `aliases` option to tell Pulumi the new name maps to the old URN:
+
+```typescript
+new aws.cognito.IdentityProvider("NewName", { ...inputs }, {
+  aliases: ["urn:pulumi:prod::infra::OldParentType$aws:cognito/...:IdentityProvider::OldName"],
+});
+```
+
+The alias is looked up against the current state. If it matches, Pulumi does an UPDATE in place. If it does not match (e.g., the resource was already migrated in a previous deploy), the alias is silently ignored. It is safe to leave aliases in place permanently.
+
+This pattern was used to migrate `GoogleIdentityProvider` (nested under the old SST `CognitoIdentityProvider` wrapper) to the top-level `CryptoAssistGoogleIdP` resource.
+
 ## Safety rules
 
 - Never delete the prod stack without first creating a manual RDS snapshot
