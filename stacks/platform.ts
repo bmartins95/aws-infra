@@ -1,5 +1,9 @@
 export function createPlatform(stage: string) {
-  const vpc = new sst.aws.Vpc("MainVpc");
+  // NAT instance (cheap t4g.nano) gives Lambdas in private subnets outbound internet.
+  // Required so the backend can reach public endpoints from inside the VPC: Cognito
+  // JWKS (token validation), CoinGecko (prices), and Secrets Manager. Without it,
+  // every authenticated request hangs on the JWKS fetch until the Lambda times out.
+  const vpc = new sst.aws.Vpc("MainVpc", { nat: "ec2" });
 
   // Security group for Lambda functions that need DB access
   const lambdaSg = new aws.ec2.SecurityGroup("LambdaSg", {
