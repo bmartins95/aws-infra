@@ -32,7 +32,7 @@ jobs:
           aws-region: us-east-1
 
       - name: Repair state
-        run: npx sst state repair --stage ${{ github.event.client_payload.stage }}
+        run: npx sst state repair --stage ${{ github.event.client_payload.stage }} || true
 
       - name: Deploy
         run: npx sst deploy --stage ${{ github.event.client_payload.stage }}
