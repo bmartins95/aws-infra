@@ -156,6 +156,19 @@ export function createAppStack(config: AppConfig, stage: string) {
   }
 
   if (config.web?.cloudFront) {
+    const backendApiUrl = aws.ssm.getParameterOutput({
+      name: `${paramBase}/BackendApiUrl`,
+    });
+
+    const cspPolicy = new aws.cloudfront.ResponseHeadersPolicy(`${prefix}WebCspPolicy`, {
+      securityHeadersConfig: {
+        contentSecurityPolicy: {
+          contentSecurityPolicy: $util.interpolate`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://cognito-idp.us-east-1.amazonaws.com https://*.amazoncognito.com ${backendApiUrl.value}`,
+          override: true,
+        },
+      },
+    });
+
     const webAssets = new aws.s3.BucketV2(`${prefix}WebAssets`, {
       forceDestroy: stage !== "prod",
     });
@@ -189,6 +202,7 @@ export function createAppStack(config: AppConfig, stage: string) {
         allowedMethods: ["GET", "HEAD", "OPTIONS"],
         cachedMethods: ["GET", "HEAD"],
         cachePolicyId: "658327ea-f89d-4fab-a63d-7e88639e58f6", // CachingOptimized
+        responseHeadersPolicyId: cspPolicy.id,
       },
       customErrorResponses: [
         { errorCode: 403, responseCode: 200, responsePagePath: "/index.html" },
