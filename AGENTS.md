@@ -176,6 +176,22 @@ It has been removed from `.github/workflows/deploy.yml`. If state genuinely gets
 npx sst state repair --stage <stage>   # exits 1 even when it reports "No changes made"
 ```
 
+### CloudFront CSP `connect-src` must list every endpoint the browser calls
+
+The CSP in `stacks/app-stack.ts` blocks browser `fetch`/XHR to any host not in `connect-src`.
+A blocked call produces **no visible app error** when the frontend catches fetch failures —
+the feature just silently degrades on deployed environments while working on localhost
+(the Vite dev server serves no CSP header). Incident 2026-07-06: coin search only showed
+already-owned coins because `api.coingecko.com` was never added to `connect-src` (`img-src`
+had the CoinGecko image host, which made the omission easy to miss).
+
+When a frontend change adds a direct browser call to a new external API, add the host to
+`connect-src` in the same change. Current non-obvious entry: `https://api.coingecko.com` —
+required until crypto-assist's PLAN item 13 moves coin search/prices behind the backend,
+after which it should be removed again.
+
+To verify what an environment actually serves: `curl -sSI <cloudfront-url> | grep -i content-security-policy`.
+
 ### Renaming a Pulumi resource without recreating it (use `aliases`)
 
 If you rename a resource in code (or change its parent path in the URN), Pulumi treats it as DELETE + CREATE, which fails if the AWS resource already exists. Use the `aliases` option to tell Pulumi the new name maps to the old URN:
