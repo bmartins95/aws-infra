@@ -160,16 +160,21 @@ To enable Google login for a stage:
    - dev: `https://crypto-assist-dev.auth.us-east-1.amazoncognito.com/oauth2/idpresponse` ✅ (done)
    - prod: `https://crypto-assist.auth.us-east-1.amazoncognito.com/oauth2/idpresponse` ✅ (done)
 
-### `sst state repair` exits with code 1 when there is nothing to repair
+### `sst state repair` — manual recovery only, do not automate
 
-`sst state repair` exits non-zero even when it reports "No changes made". Always append `|| true` so CI does not fail when the state is already clean:
+`sst state repair` was run unconditionally before every deploy for a while (added to work
+around a one-time Google IdP pending-replacement issue — now fixed properly via the `aliases`
+workaround below). Running it on every deploy is dangerous: it can decide a stateful resource
+(the Cognito Pool, the Aurora cluster in `platform.ts`) is unrecognized and drop it from
+tracking, so the next `sst deploy` creates a brand-new one — orphaning the old one (with real
+user data) silently in AWS. This reproduced as data appearing wiped after every dev deploy.
 
-```yaml
-- name: Repair state
-  run: npx sst state repair --stage ${{ github.event.client_payload.stage }} || true
+It has been removed from `.github/workflows/deploy.yml`. If state genuinely gets corrupted
+(e.g. an interrupted deploy), run it manually and inspect the diff before deploying again:
+
+```bash
+npx sst state repair --stage <stage>   # exits 1 even when it reports "No changes made"
 ```
-
-This is already handled in `.github/workflows/deploy.yml`.
 
 ### Renaming a Pulumi resource without recreating it (use `aliases`)
 
