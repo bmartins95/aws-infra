@@ -160,6 +160,19 @@ To enable Google login for a stage:
    - dev: `https://crypto-assist-dev.auth.us-east-1.amazoncognito.com/oauth2/idpresponse` ✅ (done)
    - prod: `https://crypto-assist.auth.us-east-1.amazoncognito.com/oauth2/idpresponse` ✅ (done)
 
+### Facebook OAuth per-stage setup
+
+To enable Facebook login for a stage:
+1. Create a Facebook App at developers.facebook.com with the "Facebook Login for Business" product
+2. Store credentials in SSM: `/crypto-assist/{stage}/FacebookClientId` and `FacebookClientSecret` (SecureString)
+3. Set `facebookEnabled: true` in the stage YAML
+4. Add the Cognito callback URL to the Facebook App's **Valid OAuth Redirect URIs**:
+   `https://{cognito-domain}.auth.us-east-1.amazoncognito.com/oauth2/idpresponse`
+   - dev: `https://crypto-assist-dev.auth.us-east-1.amazoncognito.com/oauth2/idpresponse`
+   - prod: `https://crypto-assist.auth.us-east-1.amazoncognito.com/oauth2/idpresponse`
+
+Both `dev.yaml` and `prod.yaml` ship with `facebookEnabled: false` until steps 1-2 are done for that stage — flipping the flag before the SSM parameters exist fails the deploy (`aws.ssm.getParameterOutput` errors on a missing parameter).
+
 ### `sst state repair` — manual recovery only, do not automate
 
 `sst state repair` was run unconditionally before every deploy for a while (added to work
