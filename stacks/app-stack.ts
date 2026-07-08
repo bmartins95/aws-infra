@@ -3,6 +3,7 @@ export interface AppConfig {
   cognito: {
     domain: string;
     googleEnabled?: boolean;
+    facebookEnabled?: boolean;
     web: {
       callbackUrls: string[];
       logoutUrls: string[];
@@ -35,8 +36,9 @@ export function createAppStack(config: AppConfig, stage: string) {
 
   // SST's pool.addIdentityProvider() has a bug in v4 where it logs "Created" in Pulumi
   // state but the AWS API call never lands. Using aws.cognito.IdentityProvider directly
-  // works correctly. Passing providerName (an Output<string>) into the providers array
-  // also gives Pulumi an implicit dependency so the IdP is created before the clients.
+  // works correctly for every social IdP below. Passing providerName (an Output<string>)
+  // into the providers array also gives Pulumi an implicit dependency so the IdP is
+  // created before the clients.
   let googleIdP: aws.cognito.IdentityProvider | undefined;
   if (config.cognito.googleEnabled) {
     const clientId = aws.ssm.getParameterOutput({
@@ -71,11 +73,41 @@ export function createAppStack(config: AppConfig, stage: string) {
     });
   }
 
-  // googleIdP.providerName is Output<string> — keeps the array as Input<string>[]
+  let facebookIdP: aws.cognito.IdentityProvider | undefined;
+  if (config.cognito.facebookEnabled) {
+    const clientId = aws.ssm.getParameterOutput({
+      name: `${paramBase}/FacebookClientId`,
+      withDecryption: true,
+    });
+    const clientSecret = aws.ssm.getParameterOutput({
+      name: `${paramBase}/FacebookClientSecret`,
+      withDecryption: true,
+    });
+
+    facebookIdP = new aws.cognito.IdentityProvider(`${prefix}FacebookIdP`, {
+      userPoolId: pool.id,
+      providerName: "Facebook",
+      providerType: "Facebook",
+      providerDetails: {
+        client_id: clientId.value,
+        client_secret: clientSecret.value,
+        authorize_scopes: "email public_profile",
+      },
+      attributeMapping: {
+        email: "email",
+        name: "name",
+        username: "id",
+      },
+    });
+  }
+
+  // Each IdP's providerName is Output<string> — keeps the array as Input<string>[]
   // which pool.addClient() expects, and establishes the dependency automatically.
-  const providers = googleIdP
-    ? [googleIdP.providerName, "COGNITO"]
-    : ["COGNITO"];
+  const providers = [
+    ...(googleIdP ? [googleIdP.providerName] : []),
+    ...(facebookIdP ? [facebookIdP.providerName] : []),
+    "COGNITO",
+  ];
 
   const webClient = pool.addClient(`${prefix}Web`, {
     providers,
