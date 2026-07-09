@@ -29,9 +29,29 @@ export function createAppStack(config: AppConfig, stage: string) {
   const prefix = toPascalCase(config.name);
   const paramBase = `/${config.name}/${stage}`;
 
+  // Known independently of the pool (account/region, not the not-yet-created pool ID)
+  // so the trigger's permissions below can scope to "any pool in this account/region"
+  // rather than a bare "*" — the pool's own ARN can't be referenced here since this
+  // trigger is declared as part of the pool's own construction, before it exists.
+  const accountId = aws.getCallerIdentityOutput({}).accountId;
+  const region = aws.getRegionOutput({}).name;
+
   const pool = new sst.aws.CognitoUserPool(`${prefix}Pool`, {
     usernames: ["email"],
     domain: { prefix: config.cognito.domain },
+    triggers: {
+      preSignUp: {
+        handler: "functions/cognito-pre-signup/index.handler",
+        permissions: [
+          {
+            actions: ["cognito-idp:ListUsers", "cognito-idp:AdminLinkProviderForUser"],
+            resources: [
+              $util.interpolate`arn:aws:cognito-idp:${region}:${accountId}:userpool/*`,
+            ],
+          },
+        ],
+      },
+    },
   });
 
   // SST's pool.addIdentityProvider() has a bug in v4 where it logs "Created" in Pulumi
@@ -61,6 +81,7 @@ export function createAppStack(config: AppConfig, stage: string) {
       },
       attributeMapping: {
         email: "email",
+        email_verified: "email_verified",
         name: "name",
         username: "sub",
       },
@@ -138,8 +159,7 @@ export function createAppStack(config: AppConfig, stage: string) {
     bucket = new sst.aws.Bucket(`${prefix}Backups`);
   }
 
-  const region = aws.getRegionOutput({});
-  const cognitoDomain = $util.interpolate`https://${config.cognito.domain}.auth.${region.name}.amazoncognito.com`;
+  const cognitoDomain = $util.interpolate`https://${config.cognito.domain}.auth.${region}.amazoncognito.com`;
 
   new aws.ssm.Parameter(`${prefix}CognitoUserPoolId`, {
     name: `${paramBase}/CognitoUserPoolId`,

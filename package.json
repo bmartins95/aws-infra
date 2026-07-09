@@ -7,11 +7,14 @@
     "remove": "sst remove"
   },
   "dependencies": {
-    "js-yaml": "^4.1.0"
+    "js-yaml": "^4.1.0",
+    "@aws-sdk/client-cognito-identity-provider": "^3.700.0",
+    "@aws-sdk/client-ssm": "^3.700.0"
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
     "sst": "4.15.2",
-    "typescript": "^5"
+    "typescript": "^5",
+    "tsx": "^4.19.0"
   }
 }

@@ -173,6 +173,37 @@ To enable Facebook login for a stage:
 
 Both `dev.yaml` and `prod.yaml` ship with `facebookEnabled: false` until steps 1-2 are done for that stage — flipping the flag before the SSM parameters exist fails the deploy (`aws.ssm.getParameterOutput` errors on a missing parameter).
 
+## Cross-provider account linking
+
+A Pre Sign-up Lambda trigger (`functions/cognito-pre-signup/`, wired via `triggers.preSignUp` on `CryptoAssistPool` in `stacks/app-stack.ts`) links a new federated (Google/Facebook) sign-up to an existing account sharing the same verified email, instead of creating a duplicate Cognito user. `email_verified` is mapped in Google's `attributeMapping` so the Lambda can read it; **Facebook has no equivalent field in its Graph API at all** — its emails are treated as verified by policy, since Facebook only ever grants the `email` OAuth permission for addresses it has itself verified. There is nothing to read for Facebook; this is a hardcoded assumption in `functions/cognito-pre-signup/index.ts`, not a mapped attribute.
+
+Linking only proceeds when exactly one existing user (status `CONFIRMED` — native — or `EXTERNAL_PROVIDER` — an already-federated account, which never transitions to `CONFIRMED`) matches the incoming email and that email is verified. Any ambiguous match (>1 existing user) or an unexpected error from the Cognito API **fails the sign-up closed** — it never silently falls back to creating an unlinked duplicate, since that would recreate the exact bug this exists to fix. A retry of an already-linked identity (e.g. a client retry after a network blip) is treated as a no-op, not a second failure.
+
+The linking decision logic (`functions/cognito-pre-signup/decide.ts`) is unit-tested with Node's built-in test runner — no new test framework was added to this repo for it:
+
+```bash
+node --test functions/cognito-pre-signup/decide.test.ts
+```
+
+**IAM permission note:** the trigger's permissions (`cognito-idp:ListUsers`, `cognito-idp:AdminLinkProviderForUser`) are scoped to `arn:aws:cognito-idp:{region}:{accountId}:userpool/*` (this account/region, wildcarding only the pool ID) rather than the pool's own exact ARN — the pool's ARN doesn't exist yet at the point the trigger is declared as part of the pool's own construction, a genuine circular reference in Pulumi/SST.
+
+### `AdminLinkProviderForUser` cannot merge two already-existing accounts
+
+Confirmed live against the dev pool: this API only links a federated identity that has **not yet** created its own Cognito shadow user. Calling it against an already-independently-existing user (e.g. a pre-existing duplicate Google/Facebook account created before this feature shipped) fails with `InvalidParameterException: Merging is not currently supported, provide a SourceUser that has not been signed up in order to link`. There is no supported Cognito API to retroactively merge two already-existing users.
+
+To resolve pre-existing duplicates retroactively, use `scripts/merge-duplicate-cognito-users.ts`:
+
+```bash
+npx tsx scripts/merge-duplicate-cognito-users.ts --stage dev --dry-run   # review first
+npx tsx scripts/merge-duplicate-cognito-users.ts --stage dev            # then run for real
+```
+
+It groups users by email, keeps the oldest account as canonical, and:
+- **Deletes** each non-canonical **federated** account (`AdminDeleteUser`) — that person's next sign-in via the same provider is then a genuinely new sign-up, which the Pre Sign-up Lambda above links correctly to the canonical account.
+- **Disables** (never deletes) a non-canonical **native** (email/password) account instead — there is no provider to re-authenticate through, so it can't be resolved the same way.
+
+The script never touches wallet data (`ops` table) — it has no network path to Aurora (private VPC subnet, no path from a local machine). Before running for real, manually confirm which duplicate account(s) actually hold wallet data (e.g. sign in as each identity and check), since the script can only warn you to check, not check itself. It is idempotent by construction: a deleted user no longer appears in `ListUsers`, so re-running finds no remaining duplicate group.
+
 ### `sst state repair` — manual recovery only, do not automate
 
 `sst state repair` was run unconditionally before every deploy for a while (added to work

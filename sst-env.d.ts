@@ -6,10 +6,6 @@
 
 declare module "sst" {
   export interface Resource {
-    "CryptoAssistBackups": {
-      "name": string
-      "type": "sst.aws.Bucket"
-    }
     "CryptoAssistMobile": {
       "id": string
       "secret": string
