@@ -139,12 +139,18 @@ web:
 
 **CloudFront two-step setup:** The first deploy creates the CloudFront distribution and writes its URL to SSM `/<app>/<stage>/WebUrl`. After that first deploy, read the URL and add it to `cognito.web.callbackUrls` / `logoutUrls` in the YAML, then push again to update the Cognito client.
 
-**Custom domains (`web.domains`) — one-time prerequisite:** each domain's root must already be a Route53 hosted zone in this account *and* be listed in `KNOWN_DNS_ROOTS` at the top of `stacks/app-stack.ts` — this stack only looks up a zone, it never creates one. Getting a new root delegated is a one-time manual step (not automatable from here, since it requires access to whichever registrar/DNS provider currently holds the domain):
-1. `aws route53 create-hosted-zone --name <root> --caller-reference <anything-unique>` — prints 4 NS records.
-2. Add those 4 NS records as an **NS record** for that root's name at the existing DNS provider (Cloudflare, Registro.br, etc.) — this delegates just that subdomain, not the whole parent domain, so the registrar keeps control of everything else under it (MX records, other subdomains, ...).
-3. Add the new root string to `KNOWN_DNS_ROOTS` in `stacks/app-stack.ts` in the same PR that sets `web.domains` to something under it.
+**Custom domains (`web.domains`) — one-time prerequisite:** each domain's root must already be a Route53 hosted zone in this account *and* be listed in `KNOWN_DNS_ROOTS` at the top of `stacks/app-stack.ts` — this stack only looks up a zone, it never creates one. Getting a new root delegated is a one-time manual step (not automatable from here, since it requires access to whichever registrar/DNS provider currently holds the domain), and the exact mechanism depends on what that provider supports:
 
-Once delegated, every stage/app under that root (`dev.my-app.example.com`, a second app's `other.example.com`, ...) works with zero further manual DNS steps — only the ACM cert + CloudFront alias records, which this stack fully automates.
+- **Subdomain delegation (preferred when the registrar supports NS records, e.g. Cloudflare):** delegates only a subtree, so the registrar keeps control of everything else under the domain (MX records, other subdomains, ...). Repeated once per project/subdomain that wants this treatment.
+  1. `aws route53 create-hosted-zone --name <subdomain-root> --caller-reference <anything-unique>` — prints 4 NS records.
+  2. Add those 4 NS records as an **NS record** for that subdomain's name at the registrar.
+  3. Add `<subdomain-root>` to `KNOWN_DNS_ROOTS`.
+- **Whole-domain delegation (required when the registrar has no NS record type, e.g. Registro.br for `.com.br` — confirmed missing from its DNS zone editor in practice):** hands the entire domain's DNS to Route53. Done once per domain, ever — every project after that is just a new record in the same zone, no further registrar-side steps.
+  1. `aws route53 create-hosted-zone --name <bare-apex-domain> --caller-reference <anything-unique>` — prints 4 NS records.
+  2. Change the domain's own nameservers (not an NS *record* within a zone — the registrar's top-level "change nameservers" setting) to those 4.
+  3. Add `<bare-apex-domain>` to `KNOWN_DNS_ROOTS`.
+
+Once delegated, every stage/app under that root (`dev.my-app.example.com`, a second app's `other.example.com`, or for a whole-domain delegation literally any subdomain at all) works with zero further manual DNS steps — only the ACM cert + CloudFront alias records, which this stack fully automates. Today: `datum.bumalabs.net` is subdomain-delegated (Cloudflare keeps the apex — a *different* future project on `bumalabs.net` needs its own repeat of the subdomain steps above); `bumalabs.com.br` is whole-domain-delegated (Registro.br's panel has no NS record type — any future project on this domain is just a new record, no registrar steps at all).
 
 ## Known SST v4 bugs and workarounds
 
