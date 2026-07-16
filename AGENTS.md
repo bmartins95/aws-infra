@@ -66,7 +66,7 @@ Before running `sst deploy --stage prod` for the first time with the new code:
 4. Outputs are written to SSM Parameter Store under `/<app-name>/<stage>/`
 5. The app pipeline reads SSM and continues with deploying app code
 
-**No manual changes to this repo are needed to add a new app.**
+**No manual changes to this repo are needed to add a new app** — unless it wants `web.domains` under a root that isn't already in `KNOWN_DNS_ROOTS` (see the custom-domains prerequisite below), in which case that's a one-line addition alongside the one-time DNS delegation.
 
 ### Reusable pipeline
 
@@ -92,7 +92,8 @@ register-infra:
 | `/<app>/<stage>/S3BackupBucket` | S3 backup bucket name (if `storage.backupBucket: true`) |
 | `/<app>/<stage>/WebBucketName` | S3 web assets bucket name (if `web.cloudFront: true`) |
 | `/<app>/<stage>/WebDistributionId` | CloudFront distribution ID (if `web.cloudFront: true`) |
-| `/<app>/<stage>/WebUrl` | CloudFront URL, e.g. `https://dxxx.cloudfront.net` (if `web.cloudFront: true`) |
+| `/<app>/<stage>/WebUrl` | Canonical web URL — the first entry in `web.domains` if set, else the CloudFront default domain (if `web.cloudFront: true`) |
+| `/<app>/<stage>/WebOrigins` | Comma-separated list of every origin the web app is reachable at (all of `web.domains`, or the CloudFront default domain if unset) — feed this to a backend's CORS `allow_origins`, not `WebUrl`, whenever more than one domain may be configured (if `web.cloudFront: true`) |
 | `/platform/<stage>/DbHost` | RDS cluster endpoint |
 | `/platform/<stage>/DbSecretArn` | Secrets Manager ARN for DB credentials |
 
@@ -125,9 +126,25 @@ storage:
   backupBucket: true        # creates a private S3 bucket
 web:
   cloudFront: true          # creates S3 + CloudFront distribution for the web SPA
+  domains:                  # optional: custom CloudFront aliases instead of the default *.cloudfront.net domain
+    - my-app.example.com
+    - my-app.example.com.br # a second domain is only useful with geoRedirect below
+  geoRedirect:               # optional, only makes sense with 2+ domains — auto-redirects
+    defaultDomain: my-app.example.com     # visitors by CloudFront-Viewer-Country between them
+    brDomain: my-app.example.com.br       # (BR → brDomain, everyone else → defaultDomain)
+  basicAuth: true            # optional: gates the whole distribution behind HTTP Basic Auth
+                              # (requires SSM: /<app>/<stage>/BasicAuthUsername + BasicAuthPassword,
+                              # both SecureString — put these yourself, Pulumi never generates secrets)
 ```
 
 **CloudFront two-step setup:** The first deploy creates the CloudFront distribution and writes its URL to SSM `/<app>/<stage>/WebUrl`. After that first deploy, read the URL and add it to `cognito.web.callbackUrls` / `logoutUrls` in the YAML, then push again to update the Cognito client.
+
+**Custom domains (`web.domains`) — one-time prerequisite:** each domain's root must already be a Route53 hosted zone in this account *and* be listed in `KNOWN_DNS_ROOTS` at the top of `stacks/app-stack.ts` — this stack only looks up a zone, it never creates one. Getting a new root delegated is a one-time manual step (not automatable from here, since it requires access to whichever registrar/DNS provider currently holds the domain):
+1. `aws route53 create-hosted-zone --name <root> --caller-reference <anything-unique>` — prints 4 NS records.
+2. Add those 4 NS records as an **NS record** for that root's name at the existing DNS provider (Cloudflare, Registro.br, etc.) — this delegates just that subdomain, not the whole parent domain, so the registrar keeps control of everything else under it (MX records, other subdomains, ...).
+3. Add the new root string to `KNOWN_DNS_ROOTS` in `stacks/app-stack.ts` in the same PR that sets `web.domains` to something under it.
+
+Once delegated, every stage/app under that root (`dev.my-app.example.com`, a second app's `other.example.com`, ...) works with zero further manual DNS steps — only the ACM cert + CloudFront alias records, which this stack fully automates.
 
 ## Known SST v4 bugs and workarounds
 
