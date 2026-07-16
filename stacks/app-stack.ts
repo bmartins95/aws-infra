@@ -18,12 +18,50 @@ export interface AppConfig {
   };
   web?: {
     cloudFront?: boolean;
+    // Custom CloudFront aliases for this stage, e.g. ["dev.datum.bumalabs.net"]
+    // or, for prod, both regional domains. Each domain's root (everything after
+    // the first label) must already be a Route53 hosted zone in this account —
+    // this stack only looks the zone up, it never creates one (see AGENTS.md).
+    domains?: string[];
+    // Prod-only: auto-redirects visitors between the two regional domains based
+    // on the CloudFront-Viewer-Country header.
+    geoRedirect?: {
+      defaultDomain: string;
+      brDomain: string;
+    };
+    // When set, gates the distribution behind HTTP Basic Auth (credentials
+    // read from SSM at deploy time, see BasicAuthUsername/BasicAuthPassword)
+    // — used to lock down dev/stg before they sit behind a guessable custom
+    // domain, without depending on a fixed IP.
+    basicAuth?: boolean;
   };
 }
 
 function toPascalCase(str: string): string {
   return str.replace(/(^|[-_])([a-zA-Z])/g, (_, __, c: string) => c.toUpperCase());
 }
+
+// The two root domains this account owns and can manage DNS for. Kept as an
+// explicit allowlist rather than generically parsing "the registrable part"
+// of a domain — bumalabs.com.br has a two-label public suffix (.com.br) while
+// bumalabs.net has one, so a generic parser needs a full public-suffix list
+// to get this right. We only ever have these two roots, so a fixed list is
+// both simpler and safer (throws loudly on a typo'd or unexpected domain
+// instead of silently guessing the wrong zone).
+const KNOWN_DNS_ROOTS = ["bumalabs.net", "bumalabs.com.br"];
+
+function rootDomainOf(domain: string): string {
+  const root = KNOWN_DNS_ROOTS.find((r) => domain === r || domain.endsWith(`.${r}`));
+  if (!root) {
+    throw new Error(`"${domain}" is not under a known DNS root (${KNOWN_DNS_ROOTS.join(", ")})`);
+  }
+  return root;
+}
+
+// Fixed AWS constant for CloudFront distributions used as a Route53 alias
+// target — the same value for every CloudFront distribution in every AWS
+// account, not something Pulumi/the API surfaces per-distribution.
+const CLOUDFRONT_ALIAS_HOSTED_ZONE_ID = "Z2FDTNDATAQYW2";
 
 export function createAppStack(config: AppConfig, stage: string) {
   const prefix = toPascalCase(config.name);
@@ -208,6 +246,7 @@ export function createAppStack(config: AppConfig, stage: string) {
   }
 
   if (config.web?.cloudFront) {
+    const domains = config.web.domains ?? [];
     const backendApiUrl = aws.ssm.getParameterOutput({
       name: `${paramBase}/BackendApiUrl`,
     });
@@ -239,10 +278,109 @@ export function createAppStack(config: AppConfig, stage: string) {
       signingProtocol: "sigv4",
     });
 
+    // ACM cert + DNS validation for the custom domain(s). Zones are looked up,
+    // never created here — see AGENTS.md for the one-time manual Route53
+    // zone creation + NS-delegation step this depends on.
+    let certValidation: aws.acm.CertificateValidation | undefined;
+    if (domains.length > 0) {
+      const cert = new aws.acm.Certificate(`${prefix}WebCert`, {
+        domainName: domains[0],
+        subjectAlternativeNames: domains.slice(1),
+        validationMethod: "DNS",
+      });
+
+      const validationRecords = domains.map((domain, i) => {
+        const zone = aws.route53.getZoneOutput({ name: `${rootDomainOf(domain)}.` });
+        const validationOption = cert.domainValidationOptions.apply(
+          (opts) => opts.find((o) => o.domainName === domain)!
+        );
+        return new aws.route53.Record(`${prefix}CertValidation${i}`, {
+          zoneId: zone.zoneId,
+          name: validationOption.resourceRecordName,
+          type: validationOption.resourceRecordType,
+          records: [validationOption.resourceRecordValue],
+          ttl: 60,
+        });
+      });
+
+      certValidation = new aws.acm.CertificateValidation(`${prefix}WebCertValidation`, {
+        certificateArn: cert.arn,
+        validationRecordFqdns: validationRecords.map((r) => r.fqdn),
+      });
+    }
+
+    // Prod-only: redirects visitors between the two regional domains based on
+    // the viewer's country, so a shared link or old bookmark always lands
+    // people on the domain meant for their region.
+    let geoRedirectFunction: aws.cloudfront.Function | undefined;
+    if (config.web.geoRedirect) {
+      const { defaultDomain, brDomain } = config.web.geoRedirect;
+      geoRedirectFunction = new aws.cloudfront.Function(`${prefix}GeoRedirect`, {
+        runtime: "cloudfront-js-2.0",
+        code: `function handler(event) {
+  var request = event.request;
+  var host = request.headers.host.value;
+  var country = event.viewer && event.viewer.country;
+  if (!country) return request;
+  if (country === "BR" && host === "${defaultDomain}") {
+    return { statusCode: 302, statusDescription: "Found", headers: { location: { value: "https://${brDomain}" + request.uri } } };
+  }
+  if (country !== "BR" && host === "${brDomain}") {
+    return { statusCode: 302, statusDescription: "Found", headers: { location: { value: "https://${defaultDomain}" + request.uri } } };
+  }
+  return request;
+}`,
+      });
+    }
+
+    // Dev/stg lockdown: gates every request behind HTTP Basic Auth instead of
+    // an IP allowlist, so it isn't tied to a fixed/static IP and works from
+    // anywhere. CloudFront Functions have no network access at request time,
+    // so the expected credentials are resolved from SSM at deploy time and
+    // baked into the function's code — the same tradeoff this stack already
+    // makes for the Google/Facebook IdP client secrets above.
+    let basicAuthFunction: aws.cloudfront.Function | undefined;
+    if (config.web.basicAuth) {
+      const username = aws.ssm.getParameterOutput({
+        name: `${paramBase}/BasicAuthUsername`,
+        withDecryption: true,
+      });
+      const password = aws.ssm.getParameterOutput({
+        name: `${paramBase}/BasicAuthPassword`,
+        withDecryption: true,
+      });
+      const expectedHeader = $util.all([username.value, password.value]).apply(
+        ([u, p]) => "Basic " + Buffer.from(`${u}:${p}`).toString("base64")
+      );
+
+      basicAuthFunction = new aws.cloudfront.Function(`${prefix}BasicAuth`, {
+        runtime: "cloudfront-js-2.0",
+        code: $util.interpolate`function handler(event) {
+  var request = event.request;
+  var auth = request.headers.authorization && request.headers.authorization.value;
+  if (auth !== "${expectedHeader}") {
+    return {
+      statusCode: 401,
+      statusDescription: "Unauthorized",
+      headers: { "www-authenticate": { value: 'Basic realm="Restricted"' } },
+    };
+  }
+  return request;
+}`,
+      });
+    }
+
+    // Prod's geo-redirect and dev/stg's Basic Auth are mutually exclusive in
+    // practice (no stage config sets both) — CloudFront only supports one
+    // function per event type per cache behavior anyway, so this picks
+    // whichever one this stage actually configured.
+    const viewerRequestFunction = geoRedirectFunction ?? basicAuthFunction;
+
     const distribution = new aws.cloudfront.Distribution(`${prefix}WebCdn`, {
       enabled: true,
       defaultRootObject: "index.html",
       priceClass: "PriceClass_200",
+      aliases: domains.length > 0 ? domains : undefined,
       origins: [{
         domainName: webAssets.bucketRegionalDomainName,
         originId: "s3",
@@ -255,6 +393,9 @@ export function createAppStack(config: AppConfig, stage: string) {
         cachedMethods: ["GET", "HEAD"],
         cachePolicyId: "658327ea-f89d-4fab-a63d-7e88639e58f6", // CachingOptimized
         responseHeadersPolicyId: cspPolicy.id,
+        functionAssociations: viewerRequestFunction
+          ? [{ eventType: "viewer-request", functionArn: viewerRequestFunction.arn }]
+          : undefined,
       },
       customErrorResponses: [
         { errorCode: 403, responseCode: 200, responsePagePath: "/index.html" },
@@ -263,9 +404,30 @@ export function createAppStack(config: AppConfig, stage: string) {
       restrictions: {
         geoRestriction: { restrictionType: "none" },
       },
-      viewerCertificate: {
-        cloudfrontDefaultCertificate: true,
-      },
+      viewerCertificate: certValidation
+        ? {
+            acmCertificateArn: certValidation.certificateArn,
+            sslSupportMethod: "sni-only",
+            minimumProtocolVersion: "TLSv1.2_2021",
+          }
+        : {
+            cloudfrontDefaultCertificate: true,
+          },
+    });
+
+    // Route53 alias record per custom domain, pointing at this distribution.
+    domains.forEach((domain, i) => {
+      const zone = aws.route53.getZoneOutput({ name: `${rootDomainOf(domain)}.` });
+      new aws.route53.Record(`${prefix}AliasRecord${i}`, {
+        zoneId: zone.zoneId,
+        name: domain,
+        type: "A",
+        aliases: [{
+          name: distribution.domainName,
+          zoneId: CLOUDFRONT_ALIAS_HOSTED_ZONE_ID,
+          evaluateTargetHealth: false,
+        }],
+      });
     });
 
     new aws.s3.BucketPolicy(`${prefix}WebAssetPolicy`, {
@@ -303,7 +465,19 @@ export function createAppStack(config: AppConfig, stage: string) {
     new aws.ssm.Parameter(`${prefix}WebUrl`, {
       name: `${paramBase}/WebUrl`,
       type: "String",
-      value: $util.interpolate`https://${distribution.domainName}`,
+      value: domains.length > 0 ? `https://${domains[0]}` : $util.interpolate`https://${distribution.domainName}`,
+      overwrite: true,
+    });
+
+    // Comma-separated list of every origin this stage's web app is reachable
+    // at — consumed by the backend's CORS config, which needs to allow both
+    // regional domains in prod, not just the canonical one WebUrl reports.
+    new aws.ssm.Parameter(`${prefix}WebOrigins`, {
+      name: `${paramBase}/WebOrigins`,
+      type: "String",
+      value: domains.length > 0
+        ? domains.map((d) => `https://${d}`).join(",")
+        : $util.interpolate`https://${distribution.domainName}`,
       overwrite: true,
     });
   }
