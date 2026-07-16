@@ -41,14 +41,16 @@ function toPascalCase(str: string): string {
   return str.replace(/(^|[-_])([a-zA-Z])/g, (_, __, c: string) => c.toUpperCase());
 }
 
-// The two root domains this account owns and can manage DNS for. Kept as an
-// explicit allowlist rather than generically parsing "the registrable part"
-// of a domain — bumalabs.com.br has a two-label public suffix (.com.br) while
-// bumalabs.net has one, so a generic parser needs a full public-suffix list
-// to get this right. We only ever have these two roots, so a fixed list is
-// both simpler and safer (throws loudly on a typo'd or unexpected domain
-// instead of silently guessing the wrong zone).
-const KNOWN_DNS_ROOTS = ["bumalabs.net", "bumalabs.com.br"];
+// The Route53 zones this account actually owns, i.e. what was NS-delegated —
+// the `datum` subdomain on each registrar-held root, not the apex domains
+// themselves (bumalabs.net/bumalabs.com.br's own DNS stays with Cloudflare/
+// Registro.br). Kept as an explicit allowlist rather than generically parsing
+// "the registrable part" of a domain — bumalabs.com.br has a two-label public
+// suffix (.com.br) while bumalabs.net has one, so a generic parser needs a
+// full public-suffix list to get this right, and we only ever have these two
+// delegated zones anyway. Throws loudly on a typo'd or unexpected domain
+// instead of silently guessing the wrong zone.
+const KNOWN_DNS_ROOTS = ["datum.bumalabs.net", "datum.bumalabs.com.br"];
 
 function rootDomainOf(domain: string): string {
   const root = KNOWN_DNS_ROOTS.find((r) => domain === r || domain.endsWith(`.${r}`));
