@@ -4,7 +4,7 @@ import {
   InvalidParameterException,
   ListUsersCommand,
 } from "@aws-sdk/client-cognito-identity-provider";
-import { decide } from "./decide.js";
+import { decide, decideNativeSignup } from "./decide.js";
 
 interface PreSignUpEvent {
   triggerSource: string;
@@ -54,7 +54,45 @@ function isEmailVerified(providerName: string, userAttributes: Record<string, st
   return userAttributes.email_verified === "true";
 }
 
+interface ExistingUserMatch {
+  username: string;
+  emailVerified: boolean;
+}
+
+async function findMatchingUsers(userPoolId: string, email: string): Promise<ExistingUserMatch[]> {
+  const result = await client.send(
+    new ListUsersCommand({
+      UserPoolId: userPoolId,
+      Filter: `email = "${email}"`,
+    }),
+  );
+  return (result.Users ?? [])
+    .filter((user) => user.UserStatus && MATCHABLE_STATUSES.has(user.UserStatus))
+    .map((user) => ({
+      username: user.Username!,
+      emailVerified: user.Attributes?.find((a) => a.Name === "email_verified")?.Value === "true",
+    }));
+}
+
 export async function handler(event: PreSignUpEvent): Promise<PreSignUpEvent> {
+  if (event.triggerSource === "PreSignUp_SignUp") {
+    const email = event.request.userAttributes.email;
+    let matches: ExistingUserMatch[];
+    try {
+      matches = await findMatchingUsers(event.userPoolId, email);
+    } catch (err) {
+      console.warn("cognito-pre-signup: ListUsers failed", { path: "PreSignUp_SignUp" });
+      throw new Error("lookup-error");
+    }
+
+    const decision = decideNativeSignup(matches);
+    if (decision.outcome === "reject") {
+      console.warn("cognito-pre-signup: native sign-up rejected", { path: "PreSignUp_SignUp", reason: decision.reason });
+      throw new Error(decision.reason);
+    }
+    return event;
+  }
+
   if (event.triggerSource !== "PreSignUp_ExternalProvider") {
     return event;
   }
@@ -63,17 +101,9 @@ export async function handler(event: PreSignUpEvent): Promise<PreSignUpEvent> {
   const email = event.request.userAttributes.email;
   const emailVerified = isEmailVerified(providerName, event.request.userAttributes);
 
-  let matches: { username: string }[];
+  let matches: ExistingUserMatch[];
   try {
-    const result = await client.send(
-      new ListUsersCommand({
-        UserPoolId: event.userPoolId,
-        Filter: `email = "${email}"`,
-      }),
-    );
-    matches = (result.Users ?? [])
-      .filter((user) => user.UserStatus && MATCHABLE_STATUSES.has(user.UserStatus))
-      .map((user) => ({ username: user.Username! }));
+    matches = await findMatchingUsers(event.userPoolId, email);
   } catch (err) {
     console.warn("cognito-pre-signup: ListUsers failed", { path: "PreSignUp_ExternalProvider", provider: providerName });
     const decision = decide({ emailVerified, matches: [], lookupError: true });
