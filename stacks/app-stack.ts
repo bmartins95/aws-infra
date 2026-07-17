@@ -329,8 +329,9 @@ export function createAppStack(config: AppConfig, stage: string) {
         code: `function handler(event) {
   var request = event.request;
   var host = request.headers.host.value;
-  var country = event.viewer && event.viewer.country;
-  if (!country) return request;
+  var countryHeader = request.headers["cloudfront-viewer-country"];
+  if (!countryHeader) return request;
+  var country = countryHeader.value;
   if (country === "BR" && host === "${defaultDomain}") {
     return { statusCode: 302, statusDescription: "Found", headers: { location: { value: "https://${brDomain}" + request.uri } } };
   }
