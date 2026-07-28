@@ -263,7 +263,7 @@ export function createAppStack(config: AppConfig, stage: string) {
     const cspPolicy = new aws.cloudfront.ResponseHeadersPolicy(`${prefix}WebCspPolicy`, {
       securityHeadersConfig: {
         contentSecurityPolicy: {
-          contentSecurityPolicy: $util.interpolate`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' https://coin-images.coingecko.com ${backendApiUrl.value}; connect-src 'self' https://cognito-idp.us-east-1.amazonaws.com https://*.amazoncognito.com https://api.coingecko.com ${backendApiUrl.value}`,
+          contentSecurityPolicy: $util.interpolate`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' https://coin-images.coingecko.com https://cdn.zerion.io https://chain-icons.s3.amazonaws.com ${backendApiUrl.value}; connect-src 'self' https://cognito-idp.us-east-1.amazonaws.com https://*.amazoncognito.com https://api.coingecko.com ${backendApiUrl.value}`,
           override: true,
         },
       },
