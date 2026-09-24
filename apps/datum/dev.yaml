@@ -12,11 +12,6 @@ cognito:
       - https://dev.datum.bumalabs.net
       - https://d3apwa6oetv5aj.cloudfront.net
       - http://localhost:5173
-  mobile:
-    callbackUrls:
-      - crypto-assist://callback
-    logoutUrls:
-      - crypto-assist://logout
 
 web:
   cloudFront: true
