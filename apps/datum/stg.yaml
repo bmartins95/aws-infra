@@ -11,11 +11,6 @@ cognito:
       - https://stg.datum.bumalabs.net
       - https://d2xhrsd3sjdaob.cloudfront.net
       - http://localhost:5173
-  mobile:
-    callbackUrls:
-      - crypto-assist://callback
-    logoutUrls:
-      - crypto-assist://logout
 
 web:
   cloudFront: true
