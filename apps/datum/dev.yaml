@@ -17,7 +17,6 @@ web:
   cloudFront: true
   domains:
     - dev.datum.bumalabs.net
-  # Basic Auth gate (credentials in SSM at /datum/dev/BasicAuthUsername and
-  # /BasicAuthPassword) is off while the wallet-app handoff is tested on phones:
-  # MetaMask/Phantom's in-app browsers can't answer a Basic Auth prompt. Turn back on after.
-  basicAuth: false
+  # Gated by HTTP Basic Auth (credentials in SSM at /datum/dev/BasicAuthUsername
+  # and /BasicAuthPassword) until dev.datum.bumalabs.net is confirmed working.
+  basicAuth: true
