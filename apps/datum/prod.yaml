@@ -15,11 +15,6 @@ cognito:
       - https://datum.bumalabs.com.br
       - https://d3nab81epd8vp1.cloudfront.net
       - http://localhost:5173
-  mobile:
-    callbackUrls:
-      - crypto-assist://callback
-    logoutUrls:
-      - crypto-assist://logout
 
 storage:
   backupBucket: true
