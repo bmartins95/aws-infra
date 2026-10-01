@@ -1,6 +1,9 @@
+import { basicAuthFunctionCode, staticRouterFunctionCode } from "./web-router";
+
 export interface AppConfig {
   name: string;
-  cognito: {
+  // Optional: a static site with no sign-in (e.g. a company site) has no pool.
+  cognito?: {
     domain: string;
     googleEnabled?: boolean;
     facebookEnabled?: boolean;
@@ -34,6 +37,18 @@ export interface AppConfig {
     // — used to lock down dev/stg before they sit behind a guessable custom
     // domain, without depending on a fixed IP.
     basicAuth?: boolean;
+    // "spa" (default): every 403/404 serves /index.html with a 200, for a
+    // client-side router. "static": a multi-page site — directory URLs are
+    // served from their index.html by a router function (see web-router.ts)
+    // and missing pages get /404.html with a real 404 status.
+    mode?: "spa" | "static";
+    // Static mode only: host → path prefix it serves at its root, e.g.
+    // {"example.com.br": "/pt-br"} for a locale that lives on its own domain.
+    // Every key must also be listed in `domains`.
+    hostPrefixes?: Record<string, string>;
+    // Full Content-Security-Policy header value. When unset, the policy built
+    // for the Datum web app (Cognito, CoinGecko, the backend URL) is used.
+    csp?: string;
   };
 }
 
@@ -41,30 +56,40 @@ function toPascalCase(str: string): string {
   return str.replace(/(^|[-_])([a-zA-Z])/g, (_, __, c: string) => c.toUpperCase());
 }
 
-// The Route53 zones this account actually owns, i.e. what was delegated —
-// NOT necessarily the apex of each registrar-held domain. The two domains
-// ended up delegated differently because their registrars support different
-// mechanisms:
-// - bumalabs.net: only the `datum` subdomain is delegated (an NS record at
-//   Cloudflare) — the apex itself stays on Cloudflare's own DNS.
+// Every DNS root a custom domain may live under, and who serves its records.
+// `route53: true` roots are hosted zones this account actually owns, i.e. what
+// was delegated — NOT necessarily the apex of each registrar-held domain:
+// - datum.bumalabs.net: only the `datum` subdomain is delegated (an NS record
+//   at Cloudflare).
 // - bumalabs.com.br: the *entire* domain is delegated (Registro.br's DNS
 //   panel has no NS record type, so subdomain-only delegation isn't
 //   possible there — the whole domain's nameservers had to be repointed at
 //   Route53 instead).
+// `route53: false` roots stay on an external DNS provider; this stack creates
+// no records there, so the ACM validation CNAMEs and the CNAMEs pointing at
+// CloudFront are added by hand (see AGENTS.md):
+// - bumalabs.net: the apex stays on Cloudflare, whose Email Routing handles
+//   the domain's mail — moving its nameservers would break that.
 // Kept as an explicit allowlist rather than generically parsing "the
 // registrable part" of a domain — bumalabs.com.br has a two-label public
 // suffix (.com.br) while bumalabs.net has one, so a generic parser needs a
-// full public-suffix list to get this right, and we only ever have these two
-// roots anyway. Throws loudly on a typo'd or unexpected domain instead of
-// silently guessing the wrong zone.
-const KNOWN_DNS_ROOTS = ["datum.bumalabs.net", "bumalabs.com.br"];
+// full public-suffix list to get this right. The most specific root wins
+// (datum.bumalabs.net over bumalabs.net). Throws loudly on a typo'd or
+// unexpected domain instead of silently guessing the wrong zone.
+const KNOWN_DNS_ROOTS: { root: string; route53: boolean }[] = [
+  { root: "datum.bumalabs.net", route53: true },
+  { root: "bumalabs.com.br", route53: true },
+  { root: "bumalabs.net", route53: false },
+];
 
-function rootDomainOf(domain: string): string {
-  const root = KNOWN_DNS_ROOTS.find((r) => domain === r || domain.endsWith(`.${r}`));
-  if (!root) {
-    throw new Error(`"${domain}" is not under a known DNS root (${KNOWN_DNS_ROOTS.join(", ")})`);
+function dnsRootOf(domain: string): { root: string; route53: boolean } {
+  const matches = KNOWN_DNS_ROOTS.filter(({ root }) => domain === root || domain.endsWith(`.${root}`));
+  if (matches.length === 0) {
+    throw new Error(
+      `"${domain}" is not under a known DNS root (${KNOWN_DNS_ROOTS.map((r) => r.root).join(", ")})`
+    );
   }
-  return root;
+  return matches.reduce((a, b) => (b.root.length > a.root.length ? b : a));
 }
 
 // Fixed AWS constant for CloudFront distributions used as a Route53 alias
@@ -72,10 +97,12 @@ function rootDomainOf(domain: string): string {
 // account, not something Pulumi/the API surfaces per-distribution.
 const CLOUDFRONT_ALIAS_HOSTED_ZONE_ID = "Z2FDTNDATAQYW2";
 
-export function createAppStack(config: AppConfig, stage: string) {
-  const prefix = toPascalCase(config.name);
-  const paramBase = `/${config.name}/${stage}`;
-
+function createCognito(
+  cognito: NonNullable<AppConfig["cognito"]>,
+  prefix: string,
+  paramBase: string,
+  stage: string,
+) {
   // Known independently of the pool (account/region, not the not-yet-created pool ID)
   // so the trigger's permissions below can scope to "any pool in this account/region"
   // rather than a bare "*" — the pool's own ARN can't be referenced here since this
@@ -85,7 +112,7 @@ export function createAppStack(config: AppConfig, stage: string) {
 
   const pool = new sst.aws.CognitoUserPool(`${prefix}Pool`, {
     usernames: ["email"],
-    domain: { prefix: config.cognito.domain },
+    domain: { prefix: cognito.domain },
     triggers: {
       preSignUp: {
         handler: "functions/cognito-pre-signup/index.handler",
@@ -107,7 +134,7 @@ export function createAppStack(config: AppConfig, stage: string) {
   // into the providers array also gives Pulumi an implicit dependency so the IdP is
   // created before the clients.
   let googleIdP: aws.cognito.IdentityProvider | undefined;
-  if (config.cognito.googleEnabled) {
+  if (cognito.googleEnabled) {
     const clientId = aws.ssm.getParameterOutput({
       name: `${paramBase}/GoogleClientId`,
       withDecryption: true,
@@ -142,7 +169,7 @@ export function createAppStack(config: AppConfig, stage: string) {
   }
 
   let facebookIdP: aws.cognito.IdentityProvider | undefined;
-  if (config.cognito.facebookEnabled) {
+  if (cognito.facebookEnabled) {
     const clientId = aws.ssm.getParameterOutput({
       name: `${paramBase}/FacebookClientId`,
       withDecryption: true,
@@ -179,17 +206,17 @@ export function createAppStack(config: AppConfig, stage: string) {
 
   const webClient = pool.addClient(`${prefix}Web`, {
     providers,
-    callbackUrls: config.cognito.web.callbackUrls,
+    callbackUrls: cognito.web.callbackUrls,
     transform: {
       client: (args) => {
-        args.logoutUrls = config.cognito.web.logoutUrls;
+        args.logoutUrls = cognito.web.logoutUrls;
       },
     },
   });
 
   let mobileClient: ReturnType<typeof pool.addClient> | undefined;
-  if (config.cognito.mobile) {
-    const mobile = config.cognito.mobile;
+  if (cognito.mobile) {
+    const mobile = cognito.mobile;
     mobileClient = pool.addClient(`${prefix}Mobile`, {
       providers,
       callbackUrls: mobile.callbackUrls,
@@ -201,12 +228,7 @@ export function createAppStack(config: AppConfig, stage: string) {
     });
   }
 
-  let bucket: sst.aws.Bucket | undefined;
-  if (config.storage?.backupBucket) {
-    bucket = new sst.aws.Bucket(`${prefix}Backups`);
-  }
-
-  const cognitoDomain = $util.interpolate`https://${config.cognito.domain}.auth.${region}.amazoncognito.com`;
+  const cognitoDomain = $util.interpolate`https://${cognito.domain}.auth.${region}.amazoncognito.com`;
 
   new aws.ssm.Parameter(`${prefix}CognitoUserPoolId`, {
     name: `${paramBase}/CognitoUserPoolId`,
@@ -244,8 +266,18 @@ export function createAppStack(config: AppConfig, stage: string) {
       overwrite: true,
     });
   }
+}
 
-  if (bucket) {
+export function createAppStack(config: AppConfig, stage: string) {
+  const prefix = toPascalCase(config.name);
+  const paramBase = `/${config.name}/${stage}`;
+
+  if (config.cognito) {
+    createCognito(config.cognito, prefix, paramBase, stage);
+  }
+
+  if (config.storage?.backupBucket) {
+    const bucket = new sst.aws.Bucket(`${prefix}Backups`);
     new aws.ssm.Parameter(`${prefix}S3BackupBucket`, {
       name: `${paramBase}/S3BackupBucket`,
       type: "String",
@@ -255,15 +287,37 @@ export function createAppStack(config: AppConfig, stage: string) {
   }
 
   if (config.web?.cloudFront) {
-    const domains = config.web.domains ?? [];
-    const backendApiUrl = aws.ssm.getParameterOutput({
-      name: `${paramBase}/BackendApiUrl`,
-    });
+    const web = config.web;
+    const domains = web.domains ?? [];
+    const isStatic = web.mode === "static";
+    const hostPrefixes = web.hostPrefixes ?? {};
+
+    if (isStatic && web.geoRedirect) {
+      throw new Error(`${config.name}: web.geoRedirect is not supported with web.mode "static"`);
+    }
+    if (!isStatic && web.hostPrefixes) {
+      throw new Error(`${config.name}: web.hostPrefixes requires web.mode "static"`);
+    }
+    for (const host of Object.keys(hostPrefixes)) {
+      if (!domains.includes(host)) {
+        throw new Error(`${config.name}: web.hostPrefixes host "${host}" is not in web.domains`);
+      }
+    }
+
+    // Only the default (Datum) policy needs the backend URL — a missing
+    // BackendApiUrl parameter would otherwise fail the deploy of an app that
+    // has no backend at all.
+    const csp = web.csp ?? (() => {
+      const backendApiUrl = aws.ssm.getParameterOutput({
+        name: `${paramBase}/BackendApiUrl`,
+      });
+      return $util.interpolate`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' https://coin-images.coingecko.com https://cdn.zerion.io https://chain-icons.s3.amazonaws.com ${backendApiUrl.value}; connect-src 'self' https://cognito-idp.us-east-1.amazonaws.com https://*.amazoncognito.com https://api.coingecko.com ${backendApiUrl.value}`;
+    })();
 
     const cspPolicy = new aws.cloudfront.ResponseHeadersPolicy(`${prefix}WebCspPolicy`, {
       securityHeadersConfig: {
         contentSecurityPolicy: {
-          contentSecurityPolicy: $util.interpolate`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' https://coin-images.coingecko.com https://cdn.zerion.io https://chain-icons.s3.amazonaws.com ${backendApiUrl.value}; connect-src 'self' https://cognito-idp.us-east-1.amazonaws.com https://*.amazoncognito.com https://api.coingecko.com ${backendApiUrl.value}`,
+          contentSecurityPolicy: csp,
           override: true,
         },
       },
@@ -289,7 +343,9 @@ export function createAppStack(config: AppConfig, stage: string) {
 
     // ACM cert + DNS validation for the custom domain(s). Zones are looked up,
     // never created here — see AGENTS.md for the one-time manual Route53
-    // zone creation + NS-delegation step this depends on.
+    // zone creation + NS-delegation step this depends on. Domains under an
+    // external-DNS root get no validation record here: CertificateValidation
+    // simply waits until their CNAMEs are added by hand at that provider.
     let certValidation: aws.acm.CertificateValidation | undefined;
     if (domains.length > 0) {
       const cert = new aws.acm.Certificate(`${prefix}WebCert`, {
@@ -298,18 +354,23 @@ export function createAppStack(config: AppConfig, stage: string) {
         validationMethod: "DNS",
       });
 
-      const validationRecords = domains.map((domain, i) => {
-        const zone = aws.route53.getZoneOutput({ name: `${rootDomainOf(domain)}.` });
+      // Record names keep each domain's index in `domains`, so adding an
+      // external domain never renames (= recreates) an existing record.
+      const validationRecords: aws.route53.Record[] = [];
+      domains.forEach((domain, i) => {
+        const dnsRoot = dnsRootOf(domain);
+        if (!dnsRoot.route53) return;
+        const zone = aws.route53.getZoneOutput({ name: `${dnsRoot.root}.` });
         const validationOption = cert.domainValidationOptions.apply(
           (opts) => opts.find((o) => o.domainName === domain)!
         );
-        return new aws.route53.Record(`${prefix}CertValidation${i}`, {
+        validationRecords.push(new aws.route53.Record(`${prefix}CertValidation${i}`, {
           zoneId: zone.zoneId,
           name: validationOption.resourceRecordName,
           type: validationOption.resourceRecordType,
           records: [validationOption.resourceRecordValue],
           ttl: 60,
-        });
+        }));
       });
 
       certValidation = new aws.acm.CertificateValidation(`${prefix}WebCertValidation`, {
@@ -322,8 +383,8 @@ export function createAppStack(config: AppConfig, stage: string) {
     // the viewer's country, so a shared link or old bookmark always lands
     // people on the domain meant for their region.
     let geoRedirectFunction: aws.cloudfront.Function | undefined;
-    if (config.web.geoRedirect) {
-      const { defaultDomain, brDomain } = config.web.geoRedirect;
+    if (web.geoRedirect) {
+      const { defaultDomain, brDomain } = web.geoRedirect;
       geoRedirectFunction = new aws.cloudfront.Function(`${prefix}GeoRedirect`, {
         runtime: "cloudfront-js-2.0",
         code: `function handler(event) {
@@ -349,8 +410,8 @@ export function createAppStack(config: AppConfig, stage: string) {
     // so the expected credentials are resolved from SSM at deploy time and
     // baked into the function's code — the same tradeoff this stack already
     // makes for the Google/Facebook IdP client secrets above.
-    let basicAuthFunction: aws.cloudfront.Function | undefined;
-    if (config.web.basicAuth) {
+    let basicAuthHeader: $util.Output<string> | undefined;
+    if (web.basicAuth) {
       const username = aws.ssm.getParameterOutput({
         name: `${paramBase}/BasicAuthUsername`,
         withDecryption: true,
@@ -359,44 +420,37 @@ export function createAppStack(config: AppConfig, stage: string) {
         name: `${paramBase}/BasicAuthPassword`,
         withDecryption: true,
       });
-      const expectedHeader = $util.all([username.value, password.value]).apply(
+      basicAuthHeader = $util.all([username.value, password.value]).apply(
         ([u, p]) => "Basic " + Buffer.from(`${u}:${p}`).toString("base64")
       );
+    }
 
+    let basicAuthFunction: aws.cloudfront.Function | undefined;
+    if (basicAuthHeader && !isStatic) {
       basicAuthFunction = new aws.cloudfront.Function(`${prefix}BasicAuth`, {
         runtime: "cloudfront-js-2.0",
-        code: $util.interpolate`function handler(event) {
-  var request = event.request;
-  var auth = request.headers.authorization && request.headers.authorization.value;
-  if (auth !== "${expectedHeader}") {
-    return {
-      statusCode: 401,
-      statusDescription: "Unauthorized",
-      headers: {
-        "www-authenticate": { value: 'Basic realm="Restricted"' },
-        "content-type": { value: "text/html; charset=utf-8" },
-        "cache-control": { value: "no-store" },
-      },
-      body: {
-        encoding: "text",
-        data: "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>Sign-in required</title></head>" +
-          "<body style='font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5'>" +
-          "<h1 style='font-size:1.25rem'>Sign-in required</h1>" +
-          "<p>The username or password was wrong, or the sign-in was cancelled. Both are case-sensitive; on a phone, check the keyboard did not capitalize the first letter.</p>" +
-          "<p><a href=''>Try again</a></p></body></html>",
-      },
-    };
-  }
-  return request;
-}`,
+        code: basicAuthHeader.apply(basicAuthFunctionCode),
       });
     }
 
-    // Prod's geo-redirect and dev/stg's Basic Auth are mutually exclusive in
-    // practice (no stage config sets both) — CloudFront only supports one
-    // function per event type per cache behavior anyway, so this picks
-    // whichever one this stage actually configured.
-    const viewerRequestFunction = geoRedirectFunction ?? basicAuthFunction;
+    // Static mode: one router function does Basic Auth (if any), www and
+    // host-prefix redirects, and index.html resolution — see web-router.ts.
+    let staticRouterFunction: aws.cloudfront.Function | undefined;
+    if (isStatic) {
+      staticRouterFunction = new aws.cloudfront.Function(`${prefix}WebRouter`, {
+        runtime: "cloudfront-js-2.0",
+        code: basicAuthHeader
+          ? basicAuthHeader.apply((header) => staticRouterFunctionCode({ basicAuthHeader: header, hostPrefixes }))
+          : staticRouterFunctionCode({ hostPrefixes }),
+      });
+    }
+
+    // CloudFront only supports one function per event type per cache
+    // behavior. Static mode folds everything into its router; in SPA mode,
+    // prod's geo-redirect and dev/stg's Basic Auth are mutually exclusive in
+    // practice (no stage config sets both), so this picks whichever one this
+    // stage actually configured.
+    const viewerRequestFunction = staticRouterFunction ?? geoRedirectFunction ?? basicAuthFunction;
 
     const distribution = new aws.cloudfront.Distribution(`${prefix}WebCdn`, {
       enabled: true,
@@ -419,10 +473,17 @@ export function createAppStack(config: AppConfig, stage: string) {
           ? [{ eventType: "viewer-request", functionArn: viewerRequestFunction.arn }]
           : undefined,
       },
-      customErrorResponses: [
-        { errorCode: 403, responseCode: 200, responsePagePath: "/index.html" },
-        { errorCode: 404, responseCode: 200, responsePagePath: "/index.html" },
-      ],
+      // S3 behind OAC answers 403 (not 404) for a missing key, so both map
+      // to the same "not found" page.
+      customErrorResponses: isStatic
+        ? [
+            { errorCode: 403, responseCode: 404, responsePagePath: "/404.html" },
+            { errorCode: 404, responseCode: 404, responsePagePath: "/404.html" },
+          ]
+        : [
+            { errorCode: 403, responseCode: 200, responsePagePath: "/index.html" },
+            { errorCode: 404, responseCode: 200, responsePagePath: "/index.html" },
+          ],
       restrictions: {
         geoRestriction: { restrictionType: "none" },
       },
@@ -438,8 +499,11 @@ export function createAppStack(config: AppConfig, stage: string) {
     });
 
     // Route53 alias record per custom domain, pointing at this distribution.
+    // External-DNS domains get a CNAME to the distribution added by hand.
     domains.forEach((domain, i) => {
-      const zone = aws.route53.getZoneOutput({ name: `${rootDomainOf(domain)}.` });
+      const dnsRoot = dnsRootOf(domain);
+      if (!dnsRoot.route53) return;
+      const zone = aws.route53.getZoneOutput({ name: `${dnsRoot.root}.` });
       new aws.route53.Record(`${prefix}AliasRecord${i}`, {
         zoneId: zone.zoneId,
         name: domain,
