@@ -1,0 +1,48 @@
+name: Preview infrastructure changes
+
+# Runs `sst diff` for every stage on each PR, so a change to the shared stacks
+# shows exactly what it would do to every registered app before it merges.
+# `sst diff` briefly takes the same per-stage lock as a deploy: a deploy that
+# starts during a preview fails with a lock error and just needs a re-run.
+
+on:
+  pull_request:
+    branches: [master]
+
+concurrency:
+  group: aws-infra-diff-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [dev, stg, prod]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+
+      - name: Unit tests
+        if: matrix.stage == 'dev'
+        run: node --experimental-strip-types --test stacks/web-router.test.ts
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      - name: Diff
+        run: npx sst diff --stage ${{ matrix.stage }}
