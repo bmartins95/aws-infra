@@ -13,9 +13,11 @@ apps/                  # one folder per registered app, one YAML per stage
 stacks/
   platform.ts          # VPC + RDS Aurora Serverless v2 (shared per stage)
   app-stack.ts         # per-app: Cognito, S3, app clients — driven by YAML
+  web-router.ts        # CloudFront Function sources (static-site router, Basic Auth)
 sst.config.ts          # entry point: reads all apps/ configs, calls stacks
 .github/workflows/
-  deploy.yml           # triggered by push to main OR repository_dispatch from app repos
+  deploy.yml           # triggered by repository_dispatch from app repos
+  diff.yml             # PRs: unit tests + `sst diff` for every stage
 ```
 
 ## Deploying
@@ -107,7 +109,7 @@ register-infra:
 
 ```yaml
 name: my-app
-cognito:
+cognito:                    # optional — omit for an app with no sign-in (e.g. a static site)
   domain: my-app            # Cognito hosted UI domain prefix
   googleEnabled: false      # requires SSM: /<app>/<stage>/GoogleClientId + GoogleClientSecret
   web:
@@ -135,11 +137,27 @@ web:
   basicAuth: true            # optional: gates the whole distribution behind HTTP Basic Auth
                               # (requires SSM: /<app>/<stage>/BasicAuthUsername + BasicAuthPassword,
                               # both SecureString — put these yourself, Pulumi never generates secrets)
+  mode: static               # optional, default "spa" — see "Static sites" below
+  hostPrefixes:              # optional, static mode only: host → path prefix it serves at its root
+    my-app.example.com.br: /pt-br
+  csp: "default-src 'self'"  # optional: full Content-Security-Policy; defaults to Datum's policy,
+                              # which also requires SSM /<app>/<stage>/BackendApiUrl to exist
 ```
+
+### Static sites (`web.mode: static`)
+
+The default `spa` mode answers every 403/404 with `/index.html` and a 200, for a client-side router. `static` is for a multi-page static build (Astro, Next export, …) where each page is its own `dir/index.html`:
+
+- A viewer-request router (`<Prefix>WebRouter`, source in `stacks/web-router.ts`) serves `/about/` from `/about/index.html`, 301s `/about` → `/about/` and `www.<host>` → `<host>`, and applies the Basic Auth gate when `basicAuth: true`.
+- Missing pages get `/404.html` with a real 404 status (the build must emit one).
+- `hostPrefixes` lets one distribution serve a locale from its own domain: with `{my-app.example.com.br: /pt-br}`, `my-app.example.com.br/x/` serves `/pt-br/x/index.html`, and `/pt-br/...` on any host 301s there with the prefix stripped. Files (any path whose last segment has a dot) are never rewritten, so assets are shared by every host.
+- `geoRedirect` is not supported in static mode (both would need the single viewer-request function slot).
+
+Router tests: `node --test stacks/web-router.test.ts` (Node 22.6+).
 
 **CloudFront two-step setup:** The first deploy creates the CloudFront distribution and writes its URL to SSM `/<app>/<stage>/WebUrl`. After that first deploy, read the URL and add it to `cognito.web.callbackUrls` / `logoutUrls` in the YAML, then push again to update the Cognito client.
 
-**Custom domains (`web.domains`) — one-time prerequisite:** each domain's root must already be a Route53 hosted zone in this account *and* be listed in `KNOWN_DNS_ROOTS` at the top of `stacks/app-stack.ts` — this stack only looks up a zone, it never creates one. Getting a new root delegated is a one-time manual step (not automatable from here, since it requires access to whichever registrar/DNS provider currently holds the domain), and the exact mechanism depends on what that provider supports:
+**Custom domains (`web.domains`) — one-time prerequisite:** each domain's root must be listed in `KNOWN_DNS_ROOTS` at the top of `stacks/app-stack.ts`, either as a Route53 hosted zone in this account (`route53: true`) or as a root whose DNS stays at an external provider (`route53: false`, see below). For Route53 roots this stack only looks up the zone, it never creates one. Getting a new root delegated is a one-time manual step (not automatable from here, since it requires access to whichever registrar/DNS provider currently holds the domain), and the exact mechanism depends on what that provider supports:
 
 - **Subdomain delegation (preferred when the registrar supports NS records, e.g. Cloudflare):** delegates only a subtree, so the registrar keeps control of everything else under the domain (MX records, other subdomains, ...). Repeated once per project/subdomain that wants this treatment.
   1. `aws route53 create-hosted-zone --name <subdomain-root> --caller-reference <anything-unique>` — prints 4 NS records.
@@ -150,7 +168,16 @@ web:
   2. Change the domain's own nameservers (not an NS *record* within a zone — the registrar's top-level "change nameservers" setting) to those 4.
   3. Add `<bare-apex-domain>` to `KNOWN_DNS_ROOTS`.
 
-Once delegated, every stage/app under that root (`dev.my-app.example.com`, a second app's `other.example.com`, or for a whole-domain delegation literally any subdomain at all) works with zero further manual DNS steps — only the ACM cert + CloudFront alias records, which this stack fully automates. Today: `datum.bumalabs.net` is subdomain-delegated (Cloudflare keeps the apex — a *different* future project on `bumalabs.net` needs its own repeat of the subdomain steps above); `bumalabs.com.br` is whole-domain-delegated (Registro.br's panel has no NS record type — any future project on this domain is just a new record, no registrar steps at all).
+- **No delegation — DNS stays at the external provider (`route53: false`):** for an apex that can't be delegated without breaking something else — `bumalabs.net`, whose mail runs on Cloudflare Email Routing. The stack still creates the ACM certificate and the CloudFront aliases, but creates no DNS records; they are added by hand at the provider, once:
+  1. Deploy. `<Prefix>WebCertValidation` waits (up to ~75 min) for the certificate to be validated. While it waits, read the validation CNAMEs:
+     ```bash
+     arn=$(aws acm list-certificates --region us-east-1 --query "CertificateSummaryList[?DomainName=='<first domain>'].CertificateArn" --output text)
+     aws acm describe-certificate --region us-east-1 --certificate-arn "$arn" --query "Certificate.DomainValidationOptions[].ResourceRecord"
+     ```
+  2. Add each external domain's validation CNAME at the provider (on Cloudflare: **DNS only**, grey cloud). Keep them forever — ACM renewals reuse them.
+  3. Once the deploy finishes, CNAME each external domain to the distribution (`aws cloudfront get-distribution --id $(aws ssm get-parameter --name /<app>/<stage>/WebDistributionId --query Parameter.Value --output text) --query Distribution.DomainName`). An apex CNAME works on Cloudflare (CNAME flattening). Again **DNS only**: proxying would put Cloudflare's own CDN and certificate in front of CloudFront.
+
+Once delegated, every stage/app under that root (`dev.my-app.example.com`, a second app's `other.example.com`, or for a whole-domain delegation literally any subdomain at all) works with zero further manual DNS steps — only the ACM cert + CloudFront alias records, which this stack fully automates. Today: `datum.bumalabs.net` is subdomain-delegated; the `bumalabs.net` apex (and `www`) stays on Cloudflare as an external-DNS root; `bumalabs.com.br` is whole-domain-delegated (Registro.br's panel has no NS record type — any future project on this domain is just a new record, no registrar steps at all).
 
 ## Known SST v4 bugs and workarounds
 
