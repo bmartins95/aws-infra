@@ -111,6 +111,7 @@ register-infra:
 name: my-app
 cognito:                    # optional — omit for an app with no sign-in (e.g. a static site)
   domain: my-app            # Cognito hosted UI domain prefix
+  customDomain: auth.my-app.example.com  # optional — see "Custom auth domain" below
   googleEnabled: false      # requires SSM: /<app>/<stage>/GoogleClientId + GoogleClientSecret
   web:
     callbackUrls:
@@ -222,6 +223,17 @@ To enable Facebook login for a stage:
    - prod: `https://crypto-assist.auth.us-east-1.amazoncognito.com/oauth2/idpresponse`
 
 Both `dev.yaml` and `prod.yaml` ship with `facebookEnabled: false` until steps 1-2 are done for that stage — flipping the flag before the SSM parameters exist fails the deploy (`aws.ssm.getParameterOutput` errors on a missing parameter).
+
+### Custom auth domain
+
+Google brand verification (app name and logo on the consent screen) requires every authorised domain, including the redirect URI's, to be verified in Search Console — impossible for `amazoncognito.com`. `cognito.customDomain` adds a hosted-auth domain under a Route53 root (ACM cert, Cognito custom domain, alias record) **beside** the prefix domain, and switches `/<app>/<stage>/CognitoDomain` and the CSP `connect-src` to it.
+
+Cutover order, so sign-in never breaks:
+1. Add `https://<customDomain>/oauth2/idpresponse` to Google's **Authorized redirect URIs** and Facebook's **Valid OAuth Redirect URIs**, keeping the prefix-domain ones.
+2. Set `customDomain` in the stage YAML and deploy; the app's web build then picks up the new `CognitoDomain`.
+3. After sign-in is verified through the custom domain, remove the prefix-domain redirect URIs from Google and Facebook.
+
+The parent of `customDomain` must already resolve (an A record), or Cognito rejects the domain.
 
 ## Cross-provider account linking
 
