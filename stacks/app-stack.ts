@@ -373,10 +373,16 @@ export function createAppStack(config: AppConfig, stage: string) {
         }));
       });
 
+      // When validationRecordFqdns is given, the provider insists on a record
+      // for *every* domain on the certificate and fails at once otherwise. With
+      // external-DNS domains (validated by hand), leave it out: the resource
+      // then just waits for the certificate to be ISSUED, still after the
+      // Route53 records (dependsOn).
+      const hasExternalDns = domains.some((domain) => !dnsRootOf(domain).route53);
       certValidation = new aws.acm.CertificateValidation(`${prefix}WebCertValidation`, {
         certificateArn: cert.arn,
-        validationRecordFqdns: validationRecords.map((r) => r.fqdn),
-      });
+        validationRecordFqdns: hasExternalDns ? undefined : validationRecords.map((r) => r.fqdn),
+      }, { dependsOn: validationRecords });
     }
 
     // Prod-only: redirects visitors between the two regional domains based on
