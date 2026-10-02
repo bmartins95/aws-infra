@@ -1,6 +1,7 @@
 name: datum
 cognito:
   domain: datum-dev
+  customDomain: auth.dev.datum.bumalabs.net
   googleEnabled: true
   facebookEnabled: true
   web:
