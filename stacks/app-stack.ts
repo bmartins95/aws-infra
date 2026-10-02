@@ -5,6 +5,10 @@ export interface AppConfig {
   // Optional: a static site with no sign-in (e.g. a company site) has no pool.
   cognito?: {
     domain: string;
+    // Optional hosted-auth domain on a Route53 root, e.g. "auth.datum.bumalabs.net".
+    // Google brand verification needs every OAuth redirect URI on a domain we
+    // can verify in Search Console, which amazoncognito.com never is.
+    customDomain?: string;
     googleEnabled?: boolean;
     facebookEnabled?: boolean;
     web: {
@@ -96,6 +100,59 @@ function dnsRootOf(domain: string): { root: string; route53: boolean } {
 // target — the same value for every CloudFront distribution in every AWS
 // account, not something Pulumi/the API surfaces per-distribution.
 const CLOUDFRONT_ALIAS_HOSTED_ZONE_ID = "Z2FDTNDATAQYW2";
+
+// A pool may hold one prefix domain and one custom domain at once, so this is
+// added beside the prefix domain: redirect URIs registered at Google/Facebook
+// for the prefix domain keep working until the cutover to this one is done.
+// Returns the domain's URL only once it exists, so the CognitoDomain parameter
+// (and the web build that reads it) never points at a domain still being created.
+function createCognitoCustomDomain(
+  domain: string,
+  prefix: string,
+  userPoolId: $util.Input<string>,
+): $util.Output<string> {
+  const dnsRoot = dnsRootOf(domain);
+  if (!dnsRoot.route53) {
+    throw new Error(`cognito.customDomain "${domain}" must be under a Route53 DNS root`);
+  }
+  const zone = aws.route53.getZoneOutput({ name: `${dnsRoot.root}.` });
+
+  const cert = new aws.acm.Certificate(`${prefix}AuthCert`, {
+    domainName: domain,
+    validationMethod: "DNS",
+  });
+  const validationOption = cert.domainValidationOptions.apply((opts) => opts[0]);
+  const validationRecord = new aws.route53.Record(`${prefix}AuthCertValidationRecord`, {
+    zoneId: zone.zoneId,
+    name: validationOption.resourceRecordName,
+    type: validationOption.resourceRecordType,
+    records: [validationOption.resourceRecordValue],
+    ttl: 60,
+  });
+  const certValidation = new aws.acm.CertificateValidation(`${prefix}AuthCertValidation`, {
+    certificateArn: cert.arn,
+    validationRecordFqdns: [validationRecord.fqdn],
+  });
+
+  const userPoolDomain = new aws.cognito.UserPoolDomain(`${prefix}AuthDomain`, {
+    domain,
+    userPoolId,
+    certificateArn: certValidation.certificateArn,
+  });
+
+  new aws.route53.Record(`${prefix}AuthAliasRecord`, {
+    zoneId: zone.zoneId,
+    name: domain,
+    type: "A",
+    aliases: [{
+      name: userPoolDomain.cloudfrontDistribution,
+      zoneId: userPoolDomain.cloudfrontDistributionZoneId,
+      evaluateTargetHealth: false,
+    }],
+  });
+
+  return userPoolDomain.domain.apply((d) => `https://${d}`);
+}
 
 function createCognito(
   cognito: NonNullable<AppConfig["cognito"]>,
@@ -228,7 +285,9 @@ function createCognito(
     });
   }
 
-  const cognitoDomain = $util.interpolate`https://${cognito.domain}.auth.${region}.amazoncognito.com`;
+  const cognitoDomain = cognito.customDomain
+    ? createCognitoCustomDomain(cognito.customDomain, prefix, pool.id)
+    : $util.interpolate`https://${cognito.domain}.auth.${region}.amazoncognito.com`;
 
   new aws.ssm.Parameter(`${prefix}CognitoUserPoolId`, {
     name: `${paramBase}/CognitoUserPoolId`,
@@ -311,7 +370,9 @@ export function createAppStack(config: AppConfig, stage: string) {
       const backendApiUrl = aws.ssm.getParameterOutput({
         name: `${paramBase}/BackendApiUrl`,
       });
-      return $util.interpolate`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' https://coin-images.coingecko.com https://cdn.zerion.io https://chain-icons.s3.amazonaws.com ${backendApiUrl.value}; connect-src 'self' https://cognito-idp.us-east-1.amazonaws.com https://*.amazoncognito.com https://api.coingecko.com ${backendApiUrl.value}`;
+      // The OAuth token exchange is a fetch to the hosted-auth domain.
+      const cognitoCustomDomain = config.cognito?.customDomain ? ` https://${config.cognito.customDomain}` : "";
+      return $util.interpolate`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' https://coin-images.coingecko.com https://cdn.zerion.io https://chain-icons.s3.amazonaws.com ${backendApiUrl.value}; connect-src 'self' https://cognito-idp.us-east-1.amazonaws.com https://*.amazoncognito.com${cognitoCustomDomain} https://api.coingecko.com ${backendApiUrl.value}`;
     })();
 
     const cspPolicy = new aws.cloudfront.ResponseHeadersPolicy(`${prefix}WebCspPolicy`, {
