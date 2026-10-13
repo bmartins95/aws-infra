@@ -21,3 +21,10 @@ web:
   # Gated by HTTP Basic Auth (credentials in SSM at /datum/dev/BasicAuthUsername
   # and /BasicAuthPassword) until dev.datum.bumalabs.net is confirmed working.
   basicAuth: true
+
+# SES sender for support notifications (Item 38 feedback).
+email:
+  domain: dev.datum.bumalabs.net
+  # SES sandbox recipient. Email identities are account-wide, so only dev lists it.
+  verifyRecipients:
+    - support@bumalabs.net
