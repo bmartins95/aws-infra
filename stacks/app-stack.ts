@@ -54,6 +54,15 @@ export interface AppConfig {
     // for the Datum web app (Cognito, CoinGecko, the backend URL) is used.
     csp?: string;
   };
+  // An SES sending identity for this stage. The domain must sit under a
+  // Route53 root, because its DKIM and DMARC records are created here.
+  email?: {
+    domain: string;
+    // Addresses SES may send to while the account is in the SES sandbox.
+    // Email identities are account-wide, so list each address in only one
+    // stage's YAML, or the second stage's deploy fails on a duplicate.
+    verifyRecipients?: string[];
+  };
 }
 
 function toPascalCase(str: string): string {
@@ -327,12 +336,52 @@ function createCognito(
   }
 }
 
+function createEmail(email: NonNullable<AppConfig["email"]>, prefix: string, paramBase: string) {
+  const dnsRoot = dnsRootOf(email.domain);
+  if (!dnsRoot.route53) {
+    throw new Error(`email.domain "${email.domain}" must be under a Route53 root`);
+  }
+  const zone = aws.route53.getZoneOutput({ name: `${dnsRoot.root}.` });
+  const identity = new aws.sesv2.EmailIdentity(`${prefix}EmailIdentity`, { emailIdentity: email.domain });
+  const tokens = identity.dkimSigningAttributes.tokens;
+  // Easy DKIM always issues three tokens.
+  for (let i = 0; i < 3; i++) {
+    new aws.route53.Record(`${prefix}EmailDkim${i}`, {
+      zoneId: zone.zoneId,
+      name: tokens.apply((t) => `${t[i]}._domainkey.${email.domain}`),
+      type: "CNAME",
+      ttl: 1800,
+      records: [tokens.apply((t) => `${t[i]}.dkim.amazonses.com`)],
+    });
+  }
+  new aws.route53.Record(`${prefix}EmailDmarc`, {
+    zoneId: zone.zoneId,
+    name: `_dmarc.${email.domain}`,
+    type: "TXT",
+    ttl: 1800,
+    records: ["v=DMARC1; p=none"],
+  });
+  (email.verifyRecipients ?? []).forEach((address, i) => {
+    new aws.sesv2.EmailIdentity(`${prefix}EmailRecipient${i}`, { emailIdentity: address });
+  });
+  new aws.ssm.Parameter(`${prefix}EmailDomain`, {
+    name: `${paramBase}/EmailDomain`,
+    type: "String",
+    value: email.domain,
+    overwrite: true,
+  });
+}
+
 export function createAppStack(config: AppConfig, stage: string) {
   const prefix = toPascalCase(config.name);
   const paramBase = `/${config.name}/${stage}`;
 
   if (config.cognito) {
     createCognito(config.cognito, prefix, paramBase, stage);
+  }
+
+  if (config.email) {
+    createEmail(config.email, prefix, paramBase);
   }
 
   if (config.storage?.backupBucket) {
@@ -372,7 +421,7 @@ export function createAppStack(config: AppConfig, stage: string) {
       });
       // The OAuth token exchange is a fetch to the hosted-auth domain.
       const cognitoCustomDomain = config.cognito?.customDomain ? ` https://${config.cognito.customDomain}` : "";
-      return $util.interpolate`default-src 'self'; script-src 'self' https://cdn.paddle.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com https://cdn.paddle.com https://sandbox-cdn.paddle.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' https://coin-images.coingecko.com https://cdn.zerion.io https://chain-icons.s3.amazonaws.com ${backendApiUrl.value}; frame-src https://buy.paddle.com https://sandbox-buy.paddle.com; connect-src 'self' https://cognito-idp.us-east-1.amazonaws.com https://*.amazoncognito.com${cognitoCustomDomain} https://api.coingecko.com ${backendApiUrl.value}`;
+      return $util.interpolate`default-src 'self'; script-src 'self' https://cdn.paddle.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com https://cdn.paddle.com https://sandbox-cdn.paddle.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' blob: https://coin-images.coingecko.com https://cdn.zerion.io https://chain-icons.s3.amazonaws.com ${backendApiUrl.value}; frame-src https://buy.paddle.com https://sandbox-buy.paddle.com; connect-src 'self' https://cognito-idp.us-east-1.amazonaws.com https://*.amazoncognito.com${cognitoCustomDomain} https://api.coingecko.com ${backendApiUrl.value}`;
     })();
 
     const cspPolicy = new aws.cloudfront.ResponseHeadersPolicy(`${prefix}WebCspPolicy`, {

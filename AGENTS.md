@@ -92,6 +92,7 @@ register-infra:
 | `/<app>/<stage>/CognitoMobileClientId` | Mobile app client ID |
 | `/<app>/<stage>/CognitoDomain` | Cognito hosted UI domain |
 | `/<app>/<stage>/S3BackupBucket` | S3 backup bucket name (if `storage.backupBucket: true`) |
+| `/<app>/<stage>/EmailDomain` | SES sending domain, verified with Easy DKIM (if `email` is set) |
 | `/<app>/<stage>/WebBucketName` | S3 web assets bucket name (if `web.cloudFront: true`) |
 | `/<app>/<stage>/WebDistributionId` | CloudFront distribution ID (if `web.cloudFront: true`) |
 | `/<app>/<stage>/WebUrl` | Canonical web URL — the first entry in `web.domains` if set, else the CloudFront default domain (if `web.cloudFront: true`) |
@@ -143,6 +144,10 @@ web:
     my-app.example.com.br: /pt-br
   csp: "default-src 'self'"  # optional: full Content-Security-Policy; defaults to Datum's policy,
                               # which also requires SSM /<app>/<stage>/BackendApiUrl to exist
+email:                       # optional: an SES sending identity for this stage
+  domain: dev.my-app.example.com   # must be under a Route53 root; DKIM CNAMEs + a p=none DMARC TXT are created
+  verifyRecipients:          # optional, SES sandbox only: addresses SES may send to. Email identities are
+    - support@example.com    # account-wide, so list each address in ONE stage's YAML (a second one fails)
 ```
 
 ### Static sites (`web.mode: static`)
