@@ -170,8 +170,9 @@ function customMetrics(
   });
 }
 
-function lambdaSearch(prefix: string, metricName: string, stat: string, id: string): Record<string, string>[] {
-  return [{ expression: `SEARCH('{AWS/Lambda,FunctionName} MetricName="${metricName}" "${prefix}"', '${stat}', 300)`, id }];
+// Each entry of a widget's `metrics` is itself an array, even when it holds only an expression.
+function lambdaSearch(prefix: string, metricName: string, stat: string, id: string): Record<string, string>[][] {
+  return [[{ expression: `SEARCH('{AWS/Lambda,FunctionName} MetricName="${metricName}" "${prefix}"', '${stat}', 300)`, id }]];
 }
 
 const ERROR_LOG_QUERY = [
