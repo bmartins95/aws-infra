@@ -28,3 +28,15 @@ email:
   # SES sandbox recipient. Email identities are account-wide, so only dev lists it.
   verifyRecipients:
     - support@bumalabs.net
+
+# CloudWatch dashboard and alarms (Item 39). Quota alarms live in prod.yaml only,
+# because every stage shares the CoinGecko and Zerion keys.
+observability:
+  functionPrefix: crypto-assist-backend-dev
+  providers:
+    coingecko: {}
+    zerion: {}
+    paddle: {}
+    ses: {}
+  counters:
+    ConnectionSyncFailures: { threshold: 5, periodMinutes: 60 }
