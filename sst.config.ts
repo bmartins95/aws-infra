@@ -14,11 +14,13 @@ export default $config({
     const { join } = await import("path");
     const { load: loadYaml } = await import("js-yaml");
     const { createPlatform } = await import("./stacks/platform");
-    const { createAppStack } = await import("./stacks/app-stack");
+    const { createAppStack, toPascalCase } = await import("./stacks/app-stack");
+    const { createAlertsTopic, createObservability } = await import("./stacks/observability");
 
     const stage = $app.stage;
 
     createPlatform(stage);
+    const alertsTopic = await createAlertsTopic(stage);
 
     const appsDir = join(process.cwd(), "apps");
     if (existsSync(appsDir)) {
@@ -27,6 +29,9 @@ export default $config({
         if (existsSync(yamlPath)) {
           const config = loadYaml(readFileSync(yamlPath, "utf-8")) as Parameters<typeof createAppStack>[0];
           createAppStack(config, stage);
+          if (config.observability) {
+            await createObservability(config.observability, config.name, stage, toPascalCase(config.name), alertsTopic);
+          }
         }
       }
     }
