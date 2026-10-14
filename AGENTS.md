@@ -99,6 +99,7 @@ register-infra:
 | `/<app>/<stage>/WebOrigins` | Comma-separated list of every origin the web app is reachable at (all of `web.domains`, or the CloudFront default domain if unset) — feed this to a backend's CORS `allow_origins`, not `WebUrl`, whenever more than one domain may be configured (if `web.cloudFront: true`) |
 | `/platform/<stage>/DbHost` | RDS cluster endpoint |
 | `/platform/<stage>/DbSecretArn` | Secrets Manager ARN for DB credentials |
+| `/platform/<stage>/AlertsTopicArn` | SNS topic every alarm on this stage notifies (see "Observability" below) |
 
 ## Stage naming
 
@@ -148,7 +149,41 @@ email:                       # optional: an SES sending identity for this stage
   domain: dev.my-app.example.com   # must be under a Route53 root; DKIM CNAMEs + a p=none DMARC TXT are created
   verifyRecipients:          # optional, SES sandbox only: addresses SES may send to. Email identities are
     - support@example.com    # account-wide, so list each address in ONE stage's YAML (a second one fails)
+observability:               # optional: CloudWatch dashboard + alarms, see "Observability" below
+  functionPrefix: my-app-backend-dev   # Lambda function name prefix the dashboard charts
+  providers:                 # external APIs the app tracks with track_call()
+    coingecko:
+      monthlyQuota: 10000    # optional: alarm when a day's calls run past 80% of this ÷ 30
+      quotaStages: [dev, stg, prod]  # optional: stages sharing the key, summed (default: this stage)
+    zerion:
+      minRemainingPct: 20    # optional: alarm when the provider's own quota header drops below this
+    paddle: {}
+  counters:                  # optional: app-defined metrics with their own alarm
+    ConnectionSyncFailures: { threshold: 5, periodMinutes: 60 }
 ```
+
+### Observability
+
+Every stage has one SNS topic, `platform-<stage>-alerts`, shared by every app. Its ARN is in `/platform/<stage>/AlertsTopicArn`. The topic e-mails the address in SSM `/platform/<stage>/AlertEmail` (a plain String, kept out of git). Set it to `none` for a stage whose alarms should stay silent. **The parameter must exist before a deploy**, or the deploy fails. After the first deploy, AWS sends a confirmation e-mail, and nothing arrives until someone clicks its link.
+
+An app's `observability:` block creates alarms and a `<app>-<stage>` dashboard. Both read the `Observability` metrics namespace written by the [bmartins95/observability](https://github.com/bmartins95/observability) clients. Every alarm notifies the stage's topic on ALARM and on OK, and missing data counts as fine.
+
+| Alarm | Fires when |
+|---|---|
+| `<app>-<stage>-api-rate-limited` | any listed provider answered 429 in 5 min |
+| `<app>-<stage>-api-failures` | 10+ failed provider calls in 15 min |
+| `<app>-<stage>-backend-errors` / `-web-errors` / `-job-errors` | `Errors{Source}` ≥ 5 / 20 / 1 in 15 / 15 / 5 min |
+| `<app>-<stage>-<counter>` | a `counters` entry reaches its threshold |
+| `<app>-<stage>-<provider>-quota-pace` | the last day's calls (summed over `quotaStages`) ≥ 80% of `monthlyQuota` ÷ 30 |
+| `<app>-<stage>-<provider>-quota-remaining` | the lowest `ApiQuotaRemainingPct` over `quotaStages` < `minRemainingPct` |
+
+A provider key is often shared by every stage, so put the quota settings in one stage's YAML only (prod), with `quotaStages` listing the stages that share the key. Otherwise each stage alarms on the same quota.
+
+Alarms on the app's own Lambdas (errors, timeouts) belong in the app's SST config, since their function names only exist after the app deploys. Read `/platform/<stage>/AlertsTopicArn` for their actions.
+
+The dashboard's "Latest errors" table lists the app's log groups when the stack deploys. On an app's very first deploy those don't exist yet, so the table appears from the next deploy on.
+
+Spec tests: `node --experimental-strip-types --test stacks/observability-spec.test.ts`.
 
 ### Static sites (`web.mode: static`)
 
@@ -333,3 +368,4 @@ This pattern was used to migrate `GoogleIdentityProvider` (nested under the old 
   outbound internet (Cognito JWKS, CoinGecko, Secrets Manager). A managed NAT Gateway
   would be ~$32/month — the EC2 NAT instance is the cost-conscious choice for this platform.
 - Estimated platform cost: $8–30/month depending on DB usage
+- Observability: custom metrics cost $0.30 each per month, billed only for hours they are sent. Alarms beyond the first 10 cost $0.10 each, and dashboards beyond the first 3 cost $3 each. Metric dimensions are limited to App, Stage and Provider, Source or Job, so the cost doesn't grow with traffic.

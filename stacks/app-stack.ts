@@ -1,4 +1,5 @@
 import { basicAuthFunctionCode, staticRouterFunctionCode } from "./web-router";
+import type { ObservabilityConfig } from "./observability-spec.ts";
 
 export interface AppConfig {
   name: string;
@@ -63,9 +64,12 @@ export interface AppConfig {
     // stage's YAML, or the second stage's deploy fails on a duplicate.
     verifyRecipients?: string[];
   };
+  // A CloudWatch dashboard and alarms for this stage, fed by the
+  // bmartins95/observability clients. Alarms notify the stage's alerts topic.
+  observability?: ObservabilityConfig;
 }
 
-function toPascalCase(str: string): string {
+export function toPascalCase(str: string): string {
   return str.replace(/(^|[-_])([a-zA-Z])/g, (_, __, c: string) => c.toUpperCase());
 }
 
