@@ -132,6 +132,19 @@ test("the dashboard charts providers, errors, counters and Lambda health", () =>
   assert.match(String(logs.properties.query), /^SOURCE '\/aws\/lambda\/crypto-assist-backend-dev-Api' \| fields @timestamp/);
 });
 
+test("every metric widget lists each metric as an array, as PutDashboard requires", () => {
+  const body = dashboardBody("datum", "dev", "us-east-1", config, ["/aws/lambda/x"]) as { widgets: Widget[] };
+  const metricWidgets = body.widgets.filter(w => w.type === "metric");
+  assert.ok(metricWidgets.length > 0);
+  for (const widget of metricWidgets) {
+    const metrics = widget.properties.metrics as unknown[];
+    assert.ok(metrics.length > 0, `${String(widget.properties.title)} has no metrics`);
+    for (const entry of metrics) {
+      assert.ok(Array.isArray(entry), `${String(widget.properties.title)} has a metric that is not an array`);
+    }
+  }
+});
+
 test("the dashboard leaves out sections with nothing to show", () => {
   const body = dashboardBody("site", "dev", "us-east-1", { functionPrefix: "site-dev" }, []) as { widgets: Widget[] };
   const titles = body.widgets.map(w => w.properties.title).filter(Boolean);
