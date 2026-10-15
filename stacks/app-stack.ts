@@ -425,7 +425,7 @@ export function createAppStack(config: AppConfig, stage: string) {
       });
       // The OAuth token exchange is a fetch to the hosted-auth domain.
       const cognitoCustomDomain = config.cognito?.customDomain ? ` https://${config.cognito.customDomain}` : "";
-      return $util.interpolate`default-src 'self'; script-src 'self' https://cdn.paddle.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com https://cdn.paddle.com https://sandbox-cdn.paddle.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' blob: https://coin-images.coingecko.com https://cdn.zerion.io https://chain-icons.s3.amazonaws.com ${backendApiUrl.value}; frame-src https://buy.paddle.com https://sandbox-buy.paddle.com; connect-src 'self' https://cognito-idp.us-east-1.amazonaws.com https://*.amazoncognito.com${cognitoCustomDomain} https://api.coingecko.com ${backendApiUrl.value}`;
+      return $util.interpolate`default-src 'self'; script-src 'self' https://cdn.paddle.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com https://cdn.paddle.com https://sandbox-cdn.paddle.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' blob: data: https://coin-images.coingecko.com https://cdn.zerion.io https://chain-icons.s3.amazonaws.com ${backendApiUrl.value}; frame-src https://buy.paddle.com https://sandbox-buy.paddle.com; connect-src 'self' https://cognito-idp.us-east-1.amazonaws.com https://*.amazoncognito.com${cognitoCustomDomain} https://api.coingecko.com ${backendApiUrl.value}`;
     })();
 
     const cspPolicy = new aws.cloudfront.ResponseHeadersPolicy(`${prefix}WebCspPolicy`, {
