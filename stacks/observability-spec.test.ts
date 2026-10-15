@@ -91,6 +91,16 @@ test("quota alarms default to the deploying stage", () => {
   assert.deepEqual(spec.metricQueries.filter(q => q.metric).map(q => q.metric?.dimensions.Stage), ["dev"]);
 });
 
+test("the quota-pace alarm can count a units metric instead of calls", () => {
+  const providers = { alchemy: { monthlyQuota: 30_000_000, quotaMetric: "AlchemyComputeUnits", quotaStages: ["dev", "prod"] } };
+  const spec = byName(alarmSpecs("datum", "prod", { functionPrefix: "x", providers }), "alchemy-quota-pace");
+  assert.equal(spec.threshold, 800_000);
+  assert.deepEqual(spec.metricQueries.filter(q => q.metric).map(q => q.metric?.metricName), ["AlchemyComputeUnits", "AlchemyComputeUnits"]);
+  assert.deepEqual(spec.metricQueries.filter(q => q.metric).map(q => q.metric?.dimensions.Provider), ["alchemy", "alchemy"]);
+  assert.equal(spec.metricQueries.at(-1)?.expression, "SUM([m0,m1])");
+  assert.match(spec.description, /AlchemyComputeUnits/);
+});
+
 test("without providers or counters only the error alarms exist", () => {
   const specs = alarmSpecs("site", "dev", { functionPrefix: "site-dev" });
   assert.deepEqual(specs.map(s => s.slug), ["backend-errors", "web-errors", "job-errors"]);

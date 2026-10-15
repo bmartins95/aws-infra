@@ -6,8 +6,10 @@
 export const NAMESPACE = "Observability";
 
 export interface ProviderConfig {
-  // Account-wide monthly call quota; alarms when a day's calls run ahead of 80% of it.
+  // Account-wide monthly quota; alarms when a day's usage runs ahead of 80% of it.
   monthlyQuota?: number;
+  // Metric that monthlyQuota counts, for providers that bill in units rather than calls. Defaults to ApiCalls.
+  quotaMetric?: string;
   // Alarms when the provider's own remaining-quota header drops below this percent.
   minRemainingPct?: number;
   // Stages that share this provider's key, summed for the quota alarms. Defaults to this stage only.
@@ -135,10 +137,10 @@ export function alarmSpecs(app: string, stage: string, config: ObservabilityConf
     if (providerConfig.monthlyQuota !== undefined) {
       specs.push({
         ...named(`${provider}-quota-pace`),
-        description: `${provider}: calls in the last day are on pace to pass 80% of the monthly quota (${providerConfig.monthlyQuota}).`,
+        description: `${provider}: ${providerConfig.quotaMetric ?? "calls"} in the last day are on pace to pass 80% of the monthly quota (${providerConfig.monthlyQuota}).`,
         comparisonOperator: "GreaterThanOrEqualToThreshold",
         threshold: Math.floor((providerConfig.monthlyQuota * 0.8) / 30),
-        metricQueries: acrossStages(target, provider, providerConfig, "ApiCalls", 86400, "Sum", "SUM"),
+        metricQueries: acrossStages(target, provider, providerConfig, providerConfig.quotaMetric ?? "ApiCalls", 86400, "Sum", "SUM"),
       });
     }
     if (providerConfig.minRemainingPct !== undefined) {
