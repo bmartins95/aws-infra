@@ -28,3 +28,23 @@ web:
   geoRedirect:
     defaultDomain: datum.bumalabs.net
     brDomain: datum.bumalabs.com.br
+
+# SES sender for support notifications (Item 38 feedback).
+email:
+  domain: datum.bumalabs.net
+
+# CloudWatch dashboard and alarms (Item 39). The quota alarms add up every
+# stage, because dev, stg and prod share the CoinGecko and Zerion keys.
+observability:
+  functionPrefix: crypto-assist-backend-prod
+  providers:
+    coingecko:
+      monthlyQuota: 10000
+      quotaStages: [dev, stg, prod]
+    zerion:
+      minRemainingPct: 20
+      quotaStages: [dev, stg, prod]
+    paddle: {}
+    ses: {}
+  counters:
+    ConnectionSyncFailures: { threshold: 5, periodMinutes: 60 }
