@@ -155,6 +155,7 @@ observability:               # optional: CloudWatch dashboard + alarms, see "Obs
     coingecko:
       monthlyQuota: 10000    # optional: alarm when a day's calls run past 80% of this ÷ 30
       quotaStages: [dev, stg, prod]  # optional: stages sharing the key, summed (default: this stage)
+      quotaMetric: AlchemyComputeUnits  # optional: count this metric (sent with a Provider dimension) instead of ApiCalls
     zerion:
       minRemainingPct: 20    # optional: alarm when the provider's own quota header drops below this
     paddle: {}
@@ -174,7 +175,7 @@ An app's `observability:` block creates alarms and a `<app>-<stage>` dashboard. 
 | `<app>-<stage>-api-failures` | 10+ failed provider calls in 15 min |
 | `<app>-<stage>-backend-errors` / `-web-errors` / `-job-errors` | `Errors{Source}` ≥ 5 / 20 / 1 in 15 / 15 / 5 min |
 | `<app>-<stage>-<counter>` | a `counters` entry reaches its threshold |
-| `<app>-<stage>-<provider>-quota-pace` | the last day's calls (summed over `quotaStages`) ≥ 80% of `monthlyQuota` ÷ 30 |
+| `<app>-<stage>-<provider>-quota-pace` | the last day's calls, or `quotaMetric` units (summed over `quotaStages`), ≥ 80% of `monthlyQuota` ÷ 30 |
 | `<app>-<stage>-<provider>-quota-remaining` | the lowest `ApiQuotaRemainingPct` over `quotaStages` < `minRemainingPct` |
 
 A provider key is often shared by every stage, so put the quota settings in one stage's YAML only (prod), with `quotaStages` listing the stages that share the key. Otherwise each stage alarms on the same quota.
