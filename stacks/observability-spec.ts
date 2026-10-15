@@ -171,8 +171,9 @@ function customMetrics(
 }
 
 // Each entry of a widget's `metrics` is itself an array, even when it holds only an expression.
+// The prefix stays unquoted: CloudWatch search finds nothing for a quoted partial name.
 function lambdaSearch(prefix: string, metricName: string, stat: string, id: string): Record<string, string>[][] {
-  return [[{ expression: `SEARCH('{AWS/Lambda,FunctionName} MetricName="${metricName}" "${prefix}"', '${stat}', 300)`, id }]];
+  return [[{ expression: `SEARCH('{AWS/Lambda,FunctionName} MetricName="${metricName}" ${prefix}', '${stat}', 300)`, id }]];
 }
 
 const ERROR_LOG_QUERY = [
