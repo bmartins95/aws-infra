@@ -126,7 +126,8 @@ test("the dashboard charts providers, errors, counters and Lambda health", () =>
     "paddle 429",
   ]);
   const lambda = body.widgets.find(w => w.properties.title === "Lambda errors and timeouts");
-  assert.match(JSON.stringify(lambda?.properties.metrics), /SEARCH\('\{AWS\/Lambda,FunctionName\} MetricName=\\"Errors\\" \\"crypto-assist-backend-prod\\"', 'Sum', 300\)/);
+  const [[search]] = lambda?.properties.metrics as { expression: string }[][];
+  assert.equal(search.expression, `SEARCH('{AWS/Lambda,FunctionName} MetricName="Errors" crypto-assist-backend-prod', 'Sum', 300)`);
   const logs = body.widgets.at(-1) as Widget;
   assert.equal(logs.type, "log");
   assert.match(String(logs.properties.query), /^SOURCE '\/aws\/lambda\/crypto-assist-backend-dev-Api' \| fields @timestamp/);
