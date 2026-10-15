@@ -19,3 +19,19 @@ web:
   # Gated by HTTP Basic Auth (credentials in SSM at /datum/stg/BasicAuthUsername
   # and /BasicAuthPassword) until stg.datum.bumalabs.net is confirmed working.
   basicAuth: true
+
+# SES sender for support notifications (Item 38 feedback).
+email:
+  domain: stg.datum.bumalabs.net
+
+# CloudWatch dashboard and alarms (Item 39). Quota alarms live in prod.yaml only,
+# because every stage shares the CoinGecko and Zerion keys.
+observability:
+  functionPrefix: crypto-assist-backend-stg
+  providers:
+    coingecko: {}
+    zerion: {}
+    paddle: {}
+    ses: {}
+  counters:
+    ConnectionSyncFailures: { threshold: 5, periodMinutes: 60 }
