@@ -42,3 +42,4 @@ observability:
     ses: {}
   counters:
     ConnectionSyncFailures: { threshold: 5, periodMinutes: 60 }
+    ChainBalanceDrift: { threshold: 5, periodMinutes: 1440 }
