@@ -36,6 +36,8 @@ observability:
   providers:
     coingecko: {}
     zerion: {}
+    alchemy: {}
+    helius: {}
     paddle: {}
     ses: {}
   counters:
