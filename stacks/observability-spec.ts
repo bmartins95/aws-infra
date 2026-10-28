@@ -26,6 +26,8 @@ export interface ObservabilityConfig {
   functionPrefix: string;
   providers?: Record<string, ProviderConfig>;
   counters?: Record<string, CounterConfig>;
+  // SES bounce and complaint rates are account-wide, so set this on one stage only.
+  sesReputation?: boolean;
 }
 
 export interface MetricQuery {
@@ -150,6 +152,27 @@ export function alarmSpecs(app: string, stage: string, config: ObservabilityConf
         comparisonOperator: "LessThanThreshold",
         threshold: providerConfig.minRemainingPct,
         metricQueries: acrossStages(target, provider, providerConfig, "ApiQuotaRemainingPct", 3600, "Minimum", "MIN"),
+      });
+    }
+  }
+
+  if (config.sesReputation) {
+    // SES reviews an account at 5% bounces or 0.1% complaints and can pause sending at 10% and 0.5%.
+    const reputation: [string, string, number, string][] = [
+      ["ses-bounce-rate", "Reputation.BounceRate", 0.05, "SES bounce rate reached 5%. SES pauses sending at 10%."],
+      ["ses-complaint-rate", "Reputation.ComplaintRate", 0.001, "SES complaint rate reached 0.1%. SES pauses sending at 0.5%."],
+    ];
+    for (const [slug, metricName, threshold, description] of reputation) {
+      specs.push({
+        ...named(slug),
+        description,
+        comparisonOperator: "GreaterThanOrEqualToThreshold",
+        threshold,
+        metricQueries: [{
+          id: "m0",
+          returnData: true,
+          metric: { namespace: "AWS/SES", metricName, dimensions: {}, period: 3600, stat: "Maximum" },
+        }],
       });
     }
   }

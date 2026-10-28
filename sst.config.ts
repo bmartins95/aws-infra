@@ -28,7 +28,7 @@ export default $config({
         const yamlPath = join(appsDir, appName, `${stage}.yaml`);
         if (existsSync(yamlPath)) {
           const config = loadYaml(readFileSync(yamlPath, "utf-8")) as Parameters<typeof createAppStack>[0];
-          createAppStack(config, stage);
+          await createAppStack(config, stage);
           if (config.observability) {
             await createObservability(config.observability, config.name, stage, toPascalCase(config.name), alertsTopic);
           }

@@ -12,6 +12,11 @@ export interface AppConfig {
     customDomain?: string;
     googleEnabled?: boolean;
     facebookEnabled?: boolean;
+    // Sends the pool's emails through the stage's `email` identity instead of
+    // Cognito's capped default sender. Needs SES production access, or only
+    // verified recipients get their codes. A Custom Message trigger is attached
+    // when /<app>/<stage>/CognitoCustomMessageArn exists.
+    sendFromSes?: boolean;
     web: {
       callbackUrls: string[];
       logoutUrls: string[];
@@ -167,11 +172,21 @@ function createCognitoCustomDomain(
   return userPoolDomain.domain.apply((d) => `https://${d}`);
 }
 
+const SUPPORT_EMAIL = "support@bumalabs.net";
+
+interface EmailSender {
+  domain: string;
+  identity: aws.sesv2.EmailIdentity;
+  policy: aws.sesv2.EmailIdentityPolicy;
+}
+
 function createCognito(
   cognito: NonNullable<AppConfig["cognito"]>,
   prefix: string,
   paramBase: string,
   stage: string,
+  sender?: EmailSender,
+  customMessageArn?: `arn:${string}`,
 ) {
   // Known independently of the pool (account/region, not the not-yet-created pool ID)
   // so the trigger's permissions below can scope to "any pool in this account/region"
@@ -183,7 +198,25 @@ function createCognito(
   const pool = new sst.aws.CognitoUserPool(`${prefix}Pool`, {
     usernames: ["email"],
     domain: { prefix: cognito.domain },
+    // The fallback Cognito sends when the Custom Message trigger is missing or returns the event unchanged.
+    verify: sender && {
+      emailSubject: "Your Datum code",
+      emailMessage: "Your Datum verification code is {####}.",
+    },
+    transform: sender && {
+      userPool: (args, opts) => {
+        args.emailConfiguration = {
+          emailSendingAccount: "DEVELOPER",
+          sourceArn: sender.identity.arn,
+          fromEmailAddress: `Datum <no-reply@${sender.domain}>`,
+          replyToEmailAddress: SUPPORT_EMAIL,
+        };
+        // Cognito refuses a DEVELOPER sender until the identity policy lets it send.
+        opts.dependsOn = [sender.policy];
+      },
+    },
     triggers: {
+      ...(customMessageArn && { customMessage: customMessageArn }),
       preSignUp: {
         handler: "functions/cognito-pre-signup/index.handler",
         permissions: [
@@ -340,7 +373,9 @@ function createCognito(
   }
 }
 
-function createEmail(email: NonNullable<AppConfig["email"]>, prefix: string, paramBase: string) {
+function createEmail(email: NonNullable<AppConfig["email"]>, prefix: string, paramBase: string): EmailSender {
+  const accountId = aws.getCallerIdentityOutput({}).accountId;
+  const region = aws.getRegionOutput({}).name;
   const dnsRoot = dnsRootOf(email.domain);
   if (!dnsRoot.route53) {
     throw new Error(`email.domain "${email.domain}" must be under a Route53 root`);
@@ -365,6 +400,44 @@ function createEmail(email: NonNullable<AppConfig["email"]>, prefix: string, par
     ttl: 1800,
     records: ["v=DMARC1; p=none"],
   });
+  // A MAIL FROM on the sending domain aligns SPF with the From address, so DMARC passes on SPF as well as DKIM.
+  const mailFrom = `mail.${email.domain}`;
+  new aws.sesv2.EmailIdentityMailFromAttributes(`${prefix}EmailMailFrom`, {
+    emailIdentity: identity.emailIdentity,
+    mailFromDomain: mailFrom,
+    behaviorOnMxFailure: "USE_DEFAULT_VALUE",
+  });
+  new aws.route53.Record(`${prefix}EmailMailFromMx`, {
+    zoneId: zone.zoneId,
+    name: mailFrom,
+    type: "MX",
+    ttl: 1800,
+    records: [$util.interpolate`10 feedback-smtp.${region}.amazonses.com`],
+  });
+  new aws.route53.Record(`${prefix}EmailMailFromSpf`, {
+    zoneId: zone.zoneId,
+    name: mailFrom,
+    type: "TXT",
+    ttl: 1800,
+    records: ["v=spf1 include:amazonses.com ~all"],
+  });
+  const policy = new aws.sesv2.EmailIdentityPolicy(`${prefix}EmailCognitoPolicy`, {
+    emailIdentity: identity.emailIdentity,
+    policyName: "cognito-send",
+    policy: $util.jsonStringify({
+      Version: "2012-10-17",
+      Statement: [{
+        Effect: "Allow",
+        Principal: { Service: "cognito-idp.amazonaws.com" },
+        Action: ["ses:SendEmail", "ses:SendRawEmail"],
+        Resource: identity.arn,
+        Condition: {
+          StringEquals: { "aws:SourceAccount": accountId },
+          ArnLike: { "aws:SourceArn": $util.interpolate`arn:aws:cognito-idp:${region}:${accountId}:userpool/*` },
+        },
+      }],
+    }),
+  });
   (email.verifyRecipients ?? []).forEach((address, i) => {
     new aws.sesv2.EmailIdentity(`${prefix}EmailRecipient${i}`, { emailIdentity: address });
   });
@@ -374,18 +447,29 @@ function createEmail(email: NonNullable<AppConfig["email"]>, prefix: string, par
     value: email.domain,
     overwrite: true,
   });
+  return { domain: email.domain, identity, policy };
 }
 
-export function createAppStack(config: AppConfig, stage: string) {
+// Written by the app's own deploy, which runs after this stack, so the first
+// deploy that turns on sendFromSes finds nothing and attaches the trigger on the next one.
+async function customMessageArn(paramBase: string): Promise<`arn:${string}` | undefined> {
+  const { names, values } = await aws.ssm.getParametersByPath({ path: paramBase, withDecryption: false });
+  const value = values[names.indexOf(`${paramBase}/CognitoCustomMessageArn`)];
+  return value?.startsWith("arn:") ? `arn:${value.slice("arn:".length)}` : undefined;
+}
+
+export async function createAppStack(config: AppConfig, stage: string) {
   const prefix = toPascalCase(config.name);
   const paramBase = `/${config.name}/${stage}`;
 
-  if (config.cognito) {
-    createCognito(config.cognito, prefix, paramBase, stage);
-  }
+  const sender = config.email && createEmail(config.email, prefix, paramBase);
 
-  if (config.email) {
-    createEmail(config.email, prefix, paramBase);
+  if (config.cognito) {
+    if (config.cognito.sendFromSes && !sender) {
+      throw new Error(`${config.name}: cognito.sendFromSes needs an email block`);
+    }
+    const useSes = config.cognito.sendFromSes ? sender : undefined;
+    createCognito(config.cognito, prefix, paramBase, stage, useSes, useSes && await customMessageArn(paramBase));
   }
 
   if (config.storage?.backupBucket) {
