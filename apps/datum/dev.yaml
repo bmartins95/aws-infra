@@ -4,6 +4,8 @@ cognito:
   customDomain: auth.dev.datum.bumalabs.net
   googleEnabled: true
   facebookEnabled: true
+  # Cognito's sign-up and reset codes come from the `email` identity, rendered by the backend's AuthEmail Lambda (Item 42).
+  sendFromSes: true
   web:
     callbackUrls:
       - https://dev.datum.bumalabs.net/auth/callback
