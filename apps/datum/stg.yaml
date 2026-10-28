@@ -2,6 +2,8 @@ name: datum
 cognito:
   domain: datum-stg
   googleEnabled: false
+  # Cognito's sign-up and reset codes come from the `email` identity, rendered by the backend's AuthEmail Lambda (Item 42).
+  sendFromSes: true
   web:
     callbackUrls:
       - https://stg.datum.bumalabs.net/auth/callback
