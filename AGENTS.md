@@ -115,6 +115,7 @@ cognito:                    # optional — omit for an app with no sign-in (e.g.
   domain: my-app            # Cognito hosted UI domain prefix
   customDomain: auth.my-app.example.com  # optional — see "Custom auth domain" below
   googleEnabled: false      # requires SSM: /<app>/<stage>/GoogleClientId + GoogleClientSecret
+  sendFromSes: true         # optional, needs `email` and SES production access: see "Cognito emails from SES" below
   web:
     callbackUrls:
       - https://dxxx.cloudfront.net/callback  # add after first deploy
@@ -146,7 +147,8 @@ web:
   csp: "default-src 'self'"  # optional: full Content-Security-Policy; defaults to Datum's policy,
                               # which also requires SSM /<app>/<stage>/BackendApiUrl to exist
 email:                       # optional: an SES sending identity for this stage
-  domain: dev.my-app.example.com   # must be under a Route53 root; DKIM CNAMEs + a p=none DMARC TXT are created
+  domain: dev.my-app.example.com   # must be under a Route53 root; DKIM CNAMEs, a p=none DMARC TXT, and a
+                                   # mail.<domain> MAIL FROM (MX + SPF TXT) are created, and Cognito may send as it
   verifyRecipients:          # optional, SES sandbox only: addresses SES may send to. Email identities are
     - support@example.com    # account-wide, so list each address in ONE stage's YAML (a second one fails)
 observability:               # optional: CloudWatch dashboard + alarms, see "Observability" below
@@ -161,7 +163,16 @@ observability:               # optional: CloudWatch dashboard + alarms, see "Obs
     paddle: {}
   counters:                  # optional: app-defined metrics with their own alarm
     ConnectionSyncFailures: { threshold: 5, periodMinutes: 60 }
+  sesReputation: true        # optional, ONE stage only: alarms on the account-wide SES bounce and complaint rates
 ```
+
+### Cognito emails from SES
+
+`cognito.sendFromSes: true` switches the pool from Cognito's default sender (capped at a small daily quota) to the stage's `email` identity, sending as `Datum <no-reply@<email.domain>>` with `support@bumalabs.net` as Reply-To, and sets a plain English fallback message.
+
+- **SES production access comes first.** In the SES sandbox only verified addresses receive mail, so turning this on there stops sign-up and reset codes from reaching anyone else.
+- **Custom Message trigger:** if `/<app>/<stage>/CognitoCustomMessageArn` exists, the pool calls that Lambda to render its emails. The app's own deploy writes it, and it runs after this stack, so the first deploy that turns on `sendFromSes` sends the fallback text and the trigger attaches on the next deploy.
+- If the app ever replaces that Lambda (a new function name), run this stack again right away: until then the pool calls a function that no longer exists, and sign-up fails.
 
 ### Observability
 
@@ -177,6 +188,7 @@ An app's `observability:` block creates alarms and a `<app>-<stage>` dashboard. 
 | `<app>-<stage>-<counter>` | a `counters` entry reaches its threshold |
 | `<app>-<stage>-<provider>-quota-pace` | the last day's calls, or `quotaMetric` units (summed over `quotaStages`), ≥ 80% of `monthlyQuota` ÷ 30 |
 | `<app>-<stage>-<provider>-quota-remaining` | the lowest `ApiQuotaRemainingPct` over `quotaStages` < `minRemainingPct` |
+| `<app>-<stage>-ses-bounce-rate` / `-ses-complaint-rate` | `sesReputation` is set and the account's SES bounce rate ≥ 5% / complaint rate ≥ 0.1% |
 
 A provider key is often shared by every stage, so put the quota settings in one stage's YAML only (prod), with `quotaStages` listing the stages that share the key. Otherwise each stage alarms on the same quota.
 

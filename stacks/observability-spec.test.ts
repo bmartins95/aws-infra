@@ -106,6 +106,20 @@ test("without providers or counters only the error alarms exist", () => {
   assert.deepEqual(specs.map(s => s.slug), ["backend-errors", "web-errors", "job-errors"]);
 });
 
+test("sesReputation alarms on the account-wide SES bounce and complaint rates", () => {
+  const specs = alarmSpecs("datum", "prod", { functionPrefix: "datum-prod", sesReputation: true });
+  const bounce = byName(specs, "ses-bounce-rate");
+  const complaint = byName(specs, "ses-complaint-rate");
+  assert.equal(bounce.threshold, 0.05);
+  assert.equal(complaint.threshold, 0.001);
+  assert.deepEqual(bounce.metricQueries, [{
+    id: "m0",
+    returnData: true,
+    metric: { namespace: "AWS/SES", metricName: "Reputation.BounceRate", dimensions: {}, period: 3600, stat: "Maximum" },
+  }]);
+  assert.equal(complaint.metricQueries[0].metric?.metricName, "Reputation.ComplaintRate");
+});
+
 type Widget = { type: string; properties: Record<string, unknown> };
 
 test("the dashboard charts providers, errors, counters and Lambda health", () => {
