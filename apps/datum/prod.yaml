@@ -5,6 +5,8 @@ cognito:
   customDomain: auth.datum.bumalabs.net
   googleEnabled: true
   facebookEnabled: true
+  # Cognito's sign-up and reset codes come from the `email` identity, rendered by the backend's AuthEmail Lambda (Item 42).
+  sendFromSes: true
   web:
     callbackUrls:
       - https://datum.bumalabs.net/auth/callback
@@ -39,6 +41,8 @@ email:
 # quota, so their alarms count the units the backend reports (Item 41).
 observability:
   functionPrefix: crypto-assist-backend-prod
+  # SES bounce and complaint rates are account-wide, so only prod alarms on them.
+  sesReputation: true
   providers:
     coingecko:
       monthlyQuota: 10000
