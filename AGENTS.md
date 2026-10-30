@@ -116,6 +116,8 @@ cognito:                    # optional — omit for an app with no sign-in (e.g.
   customDomain: auth.my-app.example.com  # optional — see "Custom auth domain" below
   googleEnabled: false      # requires SSM: /<app>/<stage>/GoogleClientId + GoogleClientSecret
   sendFromSes: true         # optional, needs `email` and SES production access: see "Cognito emails from SES" below
+  waf:                      # optional: see "Cognito WAF" below
+    rateLimit: 100          # sign-in, sign-up and reset calls per IP per 5 minutes (at least 10)
   web:
     callbackUrls:
       - https://dxxx.cloudfront.net/callback  # add after first deploy
@@ -173,6 +175,17 @@ observability:               # optional: CloudWatch dashboard + alarms, see "Obs
 - **SES production access comes first.** In the SES sandbox only verified addresses receive mail, so turning this on there stops sign-up and reset codes from reaching anyone else.
 - **Custom Message trigger:** if `/<app>/<stage>/CognitoCustomMessageArn` exists, the pool calls that Lambda to render its emails. The app's own deploy writes it, and it runs after this stack, so the first deploy that turns on `sendFromSes` sends the fallback text and the trigger attaches on the next deploy.
 - If the app ever replaces that Lambda (a new function name), run this stack again right away: until then the pool calls a function that no longer exists, and sign-up fails.
+
+### Cognito WAF
+
+`cognito.waf` creates a regional web ACL `<app>-<stage>-auth` on the user pool. It covers the pool's API and its hosted-UI domains.
+
+- **`AuthRateLimit`** blocks an IP that makes more than `rateLimit` counted calls in 5 minutes. It counts only sign-in, sign-up and reset calls (`X-Amz-Target` InitiateAuth, RespondToAuthChallenge, SignUp, ConfirmSignUp, ResendConfirmationCode, ForgotPassword, ConfirmForgotPassword) and the hosted UI's `/login`, `/signup`, `/forgotPassword` and `/confirmForgotPassword`. Session renewals (`GetTokensFromRefreshToken`) and the `/oauth2/*` social redirects are never counted.
+- **`IpReputation`** is the AWS managed `AWSManagedRulesAmazonIpReputationList`.
+- A blocked call reaches the app as a `ForbiddenException`.
+- Only blocked requests are logged, to `aws-waf-logs-<app>-<stage>`, kept for 30 days because they hold client IPs.
+
+Spec tests: `node --experimental-strip-types --test stacks/cognito-waf-spec.test.ts`.
 
 ### Observability
 
@@ -347,7 +360,8 @@ had the CoinGecko image host, which made the omission easy to miss).
 When a frontend change adds a direct browser call to a new external API, add the host to
 `connect-src` in the same change. Current non-obvious entry: `https://api.coingecko.com` —
 required until crypto-assist's PLAN item 13 moves coin search/prices behind the backend,
-after which it should be removed again.
+after which it should be removed again. `https://api.pwnedpasswords.com` is for auth-kit's
+leaked-password check (crypto-assist Item 35). If it is blocked, the check lets every password through silently.
 
 To verify what an environment actually serves: `curl -sSI <cloudfront-url> | grep -i content-security-policy`.
 
@@ -381,4 +395,5 @@ This pattern was used to migrate `GoogleIdentityProvider` (nested under the old 
   outbound internet (Cognito JWKS, CoinGecko, Secrets Manager). A managed NAT Gateway
   would be ~$32/month — the EC2 NAT instance is the cost-conscious choice for this platform.
 - Estimated platform cost: $8–30/month depending on DB usage
+- Cognito WAF: about $7/month per stage that sets `cognito.waf` ($5 per web ACL, $1 per rule) plus $0.60 per million requests, billed by the hour
 - Observability: custom metrics cost $0.30 each per month, billed only for hours they are sent. Alarms beyond the first 10 cost $0.10 each, and dashboards beyond the first 3 cost $3 each. Metric dimensions are limited to App, Stage and Provider, Source or Job, so the cost doesn't grow with traffic.
