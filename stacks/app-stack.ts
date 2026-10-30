@@ -1,5 +1,7 @@
 import { basicAuthFunctionCode, staticRouterFunctionCode } from "./web-router";
 import type { ObservabilityConfig } from "./observability-spec.ts";
+import type { CognitoWafConfig } from "./cognito-waf-spec.ts";
+import { createAuthWaf } from "./cognito-waf.ts";
 
 export interface AppConfig {
   name: string;
@@ -17,6 +19,8 @@ export interface AppConfig {
     // verified recipients get their codes. A Custom Message trigger is attached
     // when /<app>/<stage>/CognitoCustomMessageArn exists.
     sendFromSes?: boolean;
+    // A WAF on the pool that rate-limits sign-in, sign-up and reset calls per IP.
+    waf?: CognitoWafConfig;
     web: {
       callbackUrls: string[];
       logoutUrls: string[];
@@ -329,6 +333,10 @@ function createCognito(
         },
       },
     });
+  }
+
+  if (cognito.waf) {
+    createAuthWaf(cognito.waf, prefix, `${prefix.toLowerCase()}-${stage}`, pool.nodes.userPool.arn);
   }
 
   const cognitoDomain = cognito.customDomain
