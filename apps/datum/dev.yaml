@@ -6,9 +6,6 @@ cognito:
   facebookEnabled: true
   # Cognito's sign-up and reset codes come from the `email` identity, rendered by the backend's AuthEmail Lambda (Item 42).
   sendFromSes: true
-  # Rate-limits sign-in, sign-up and reset calls per IP (Item 35). On dev only while the item is tested, then it moves to prod.
-  waf:
-    rateLimit: 100
   web:
     callbackUrls:
       - https://dev.datum.bumalabs.net/auth/callback
