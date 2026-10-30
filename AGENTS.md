@@ -360,7 +360,8 @@ had the CoinGecko image host, which made the omission easy to miss).
 When a frontend change adds a direct browser call to a new external API, add the host to
 `connect-src` in the same change. Current non-obvious entry: `https://api.coingecko.com` —
 required until crypto-assist's PLAN item 13 moves coin search/prices behind the backend,
-after which it should be removed again.
+after which it should be removed again. `https://api.pwnedpasswords.com` is for auth-kit's
+leaked-password check (crypto-assist Item 35). If it is blocked, the check lets every password through silently.
 
 To verify what an environment actually serves: `curl -sSI <cloudfront-url> | grep -i content-security-policy`.
 
