@@ -596,10 +596,18 @@ export async function createAppStack(config: AppConfig, stage: string) {
     // the viewer's country, so a shared link or old bookmark always lands
     // people on the domain meant for their region.
     let geoRedirectFunction: aws.cloudfront.Function | undefined;
+    let viewerCountryPolicy: aws.cloudfront.OriginRequestPolicy | undefined;
     if (web.geoRedirect) {
       geoRedirectFunction = new aws.cloudfront.Function(`${prefix}GeoRedirect`, {
         runtime: "cloudfront-js-2.0",
         code: geoRedirectFunctionCode(web.geoRedirect),
+      });
+      // CloudFront hands a function the viewer's country only when a policy asks
+      // for the header; without this the redirect never saw a country and never ran.
+      viewerCountryPolicy = new aws.cloudfront.OriginRequestPolicy(`${prefix}ViewerCountry`, {
+        headersConfig: { headerBehavior: "whitelist", headers: { items: ["CloudFront-Viewer-Country"] } },
+        cookiesConfig: { cookieBehavior: "none" },
+        queryStringsConfig: { queryStringBehavior: "none" },
       });
     }
 
@@ -667,6 +675,7 @@ export async function createAppStack(config: AppConfig, stage: string) {
         allowedMethods: ["GET", "HEAD", "OPTIONS"],
         cachedMethods: ["GET", "HEAD"],
         cachePolicyId: "658327ea-f89d-4fab-a63d-7e88639e58f6", // CachingOptimized
+        originRequestPolicyId: viewerCountryPolicy?.id,
         responseHeadersPolicyId: cspPolicy.id,
         functionAssociations: viewerRequestFunction
           ? [{ eventType: "viewer-request", functionArn: viewerRequestFunction.arn }]
