@@ -54,14 +54,16 @@ observability:
     zerion:
       minRemainingPct: 20
       quotaStages: [dev, stg, prod]
+    # A monthly budget on Pay As You Go (50M units, about $26), not a plan limit.
     alchemy:
-      monthlyQuota: 30000000
+      monthlyQuota: 50000000
       quotaMetric: AlchemyComputeUnits
       quotaStages: [dev, stg, prod]
     helius:
       monthlyQuota: 1000000
       quotaMetric: HeliusCredits
       quotaStages: [dev, stg, prod]
+    frankfurter: {}
     paddle: {}
     ses: {}
   counters:
