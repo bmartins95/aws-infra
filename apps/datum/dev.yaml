@@ -27,6 +27,8 @@ web:
 # SES sender for support notifications (Item 38 feedback).
 email:
   domain: dev.datum.bumalabs.net
+  # DMARC reports for 2 weeks before moving to p=quarantine (Item 40).
+  dmarcReports: support@bumalabs.net
   # SES sandbox recipient. Email identities are account-wide, so only dev lists it.
   verifyRecipients:
     - support@bumalabs.net
