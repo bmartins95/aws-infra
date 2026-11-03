@@ -1,4 +1,4 @@
-import { basicAuthFunctionCode, staticRouterFunctionCode } from "./web-router";
+import { basicAuthFunctionCode, geoRedirectFunctionCode, staticRouterFunctionCode, type GeoRedirectOptions } from "./web-router";
 import type { ObservabilityConfig } from "./observability-spec.ts";
 import type { CognitoWafConfig } from "./cognito-waf-spec.ts";
 import { createAuthWaf } from "./cognito-waf.ts";
@@ -41,11 +41,8 @@ export interface AppConfig {
     // this stack only looks the zone up, it never creates one (see AGENTS.md).
     domains?: string[];
     // Prod-only: auto-redirects visitors between the two regional domains based
-    // on the CloudFront-Viewer-Country header.
-    geoRedirect?: {
-      defaultDomain: string;
-      brDomain: string;
-    };
+    // on the CloudFront-Viewer-Country header (see web-router.ts).
+    geoRedirect?: GeoRedirectOptions;
     // When set, gates the distribution behind HTTP Basic Auth (credentials
     // read from SSM at deploy time, see BasicAuthUsername/BasicAuthPassword)
     // — used to lock down dev/stg before they sit behind a guessable custom
@@ -72,6 +69,10 @@ export interface AppConfig {
     // Email identities are account-wide, so list each address in only one
     // stage's YAML, or the second stage's deploy fails on a duplicate.
     verifyRecipients?: string[];
+    // Where receiving servers send their daily DMARC reports (the rua tag), so
+    // the policy can be tightened once they show SPF and DKIM passing. A mailbox
+    // on another organizational domain would also have to authorize it.
+    dmarcReports?: string;
   };
   // A CloudWatch dashboard and alarms for this stage, fed by the
   // bmartins95/observability clients. Alarms notify the stage's alerts topic.
@@ -406,7 +407,7 @@ function createEmail(email: NonNullable<AppConfig["email"]>, prefix: string, par
     name: `_dmarc.${email.domain}`,
     type: "TXT",
     ttl: 1800,
-    records: ["v=DMARC1; p=none"],
+    records: [email.dmarcReports ? `v=DMARC1; p=none; rua=mailto:${email.dmarcReports}` : "v=DMARC1; p=none"],
   });
   // A MAIL FROM on the sending domain aligns SPF with the From address, so DMARC passes on SPF as well as DKIM.
   const mailFrom = `mail.${email.domain}`;
@@ -596,23 +597,9 @@ export async function createAppStack(config: AppConfig, stage: string) {
     // people on the domain meant for their region.
     let geoRedirectFunction: aws.cloudfront.Function | undefined;
     if (web.geoRedirect) {
-      const { defaultDomain, brDomain } = web.geoRedirect;
       geoRedirectFunction = new aws.cloudfront.Function(`${prefix}GeoRedirect`, {
         runtime: "cloudfront-js-2.0",
-        code: `function handler(event) {
-  var request = event.request;
-  var host = request.headers.host.value;
-  var countryHeader = request.headers["cloudfront-viewer-country"];
-  if (!countryHeader) return request;
-  var country = countryHeader.value;
-  if (country === "BR" && host === "${defaultDomain}") {
-    return { statusCode: 302, statusDescription: "Found", headers: { location: { value: "https://${brDomain}" + request.uri } } };
-  }
-  if (country !== "BR" && host === "${brDomain}") {
-    return { statusCode: 302, statusDescription: "Found", headers: { location: { value: "https://${defaultDomain}" + request.uri } } };
-  }
-  return request;
-}`,
+        code: geoRedirectFunctionCode(web.geoRedirect),
       });
     }
 

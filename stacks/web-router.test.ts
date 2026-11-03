@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { basicAuthFunctionCode, staticRouterFunctionCode, type StaticRouterOptions } from "./web-router.ts";
+import { basicAuthFunctionCode, geoRedirectFunctionCode, staticRouterFunctionCode, type GeoRedirectOptions, type StaticRouterOptions } from "./web-router.ts";
 
 type Request = {
   uri: string;
@@ -90,4 +90,53 @@ test("SPA Basic Auth function still allows the right credentials only", () => {
   assert.equal(handler({ request: request() }).statusCode, 401);
   assert.equal(handler({ request: request("Basic nope") }).statusCode, 401);
   assert.equal(handler({ request: request("Basic dTpw") }).uri, "/");
+});
+
+const GEO = { defaultDomain: "datum.bumalabs.net", brDomain: "datum.bumalabs.com.br", brIndex: "/index.pt-BR.html" };
+const GOOGLEBOT = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
+
+function geo(host: string, uri: string, headers: Record<string, string> = {}, querystring: Request["querystring"] = {}, options: GeoRedirectOptions = GEO) {
+  const handler = compile(geoRedirectFunctionCode(options));
+  const all: Request["headers"] = { host: { value: host } };
+  for (const [name, value] of Object.entries(headers)) all[name] = { value };
+  return handler({ request: { uri, headers: all, querystring } });
+}
+
+test("geo redirect sends each visitor to their country's domain, keeping the path and the campaign tags", () => {
+  const utm = { utm_source: { value: "producthunt" }, utm_campaign: { value: "launch" } };
+  const toBr = geo("datum.bumalabs.net", "/pricing", { "cloudfront-viewer-country": "BR" }, utm);
+  assert.equal(toBr.statusCode, 302);
+  assert.equal(toBr.headers.location.value, "https://datum.bumalabs.com.br/pricing?utm_source=producthunt&utm_campaign=launch");
+  const toDefault = geo("datum.bumalabs.com.br", "/", { "cloudfront-viewer-country": "US" }, { utm_source: { value: "x" } });
+  assert.equal(toDefault.headers.location.value, "https://datum.bumalabs.net/?utm_source=x");
+});
+
+test("geo redirect lets search crawlers and link previews read each domain where they are", () => {
+  for (const agent of [GOOGLEBOT, "facebookexternalhit/1.1", "WhatsApp/2.23", "LinkedInBot/1.0", "Twitterbot/1.0", "Slackbot-LinkExpanding 1.0"]) {
+    const res = geo("datum.bumalabs.com.br", "/", { "cloudfront-viewer-country": "US", "user-agent": agent });
+    assert.equal(res.statusCode, undefined, agent);
+    assert.equal(res.uri, "/index.pt-BR.html", agent);
+  }
+});
+
+test("geo redirect never moves robots.txt or the sitemap", () => {
+  for (const uri of ["/robots.txt", "/sitemap.xml"]) {
+    const res = geo("datum.bumalabs.com.br", uri, { "cloudfront-viewer-country": "US" });
+    assert.equal(res.statusCode, undefined);
+    assert.equal(res.uri, uri);
+  }
+});
+
+test("the BR domain serves its own index for app routes and leaves files alone", () => {
+  const br = { "cloudfront-viewer-country": "BR" };
+  assert.equal(geo("datum.bumalabs.com.br", "/", br).uri, "/index.pt-BR.html");
+  assert.equal(geo("datum.bumalabs.com.br", "/wallet/bitcoin", br).uri, "/index.pt-BR.html");
+  assert.equal(geo("datum.bumalabs.com.br", "/og/datum-og-pt-br.png", br).uri, "/og/datum-og-pt-br.png");
+  assert.equal(geo("datum.bumalabs.net", "/pricing", { "cloudfront-viewer-country": "US" }).uri, "/pricing");
+});
+
+test("without brIndex or a country header nothing is rewritten or redirected", () => {
+  const { brIndex: _, ...noIndex } = GEO;
+  assert.equal(geo("datum.bumalabs.com.br", "/", { "cloudfront-viewer-country": "BR" }, {}, noIndex).uri, "/");
+  assert.equal(geo("datum.bumalabs.net", "/pricing").uri, "/pricing");
 });
