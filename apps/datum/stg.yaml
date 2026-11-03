@@ -25,6 +25,8 @@ web:
 # SES sender for support notifications (Item 38 feedback).
 email:
   domain: stg.datum.bumalabs.net
+  # DMARC reports for 2 weeks before moving to p=quarantine (Item 40).
+  dmarcReports: support@bumalabs.net
 
 # CloudWatch dashboard and alarms (Item 39). Quota alarms live in prod.yaml only,
 # because every stage shares the CoinGecko and Zerion keys.
