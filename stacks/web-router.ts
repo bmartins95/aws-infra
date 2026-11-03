@@ -37,6 +37,19 @@ export function basicAuthFunctionCode(expectedHeader: string): string {
 }`;
 }
 
+// Rebuilds a request's query string, so a redirect keeps it (campaign tags included).
+const SEARCH_FUNCTION = `function search(querystring) {
+  var parts = [];
+  for (var key in querystring) {
+    var param = querystring[key];
+    var values = param.multiValue ? param.multiValue : [param];
+    for (var i = 0; i < values.length; i++) {
+      parts.push(values[i].value === "" ? key : key + "=" + values[i].value);
+    }
+  }
+  return parts.length > 0 ? "?" + parts.join("&") : "";
+}`;
+
 export interface StaticRouterOptions {
   // Exact Authorization header value to require; omit for a public site.
   basicAuthHeader?: string;
@@ -83,17 +96,7 @@ function redirect(location) {
   };
 }
 
-function search(querystring) {
-  var parts = [];
-  for (var key in querystring) {
-    var param = querystring[key];
-    var values = param.multiValue ? param.multiValue : [param];
-    for (var i = 0; i < values.length; i++) {
-      parts.push(values[i].value === "" ? key : key + "=" + values[i].value);
-    }
-  }
-  return parts.length > 0 ? "?" + parts.join("&") : "";
-}
+${SEARCH_FUNCTION}
 
 function handler(event) {
   var request = event.request;
@@ -121,6 +124,53 @@ ${authCheck}
   }
 
   request.uri = (HOST_PREFIXES[host] || "") + uri + "index.html";
+  return request;
+}`;
+}
+
+export interface GeoRedirectOptions {
+  // The domain for everyone outside Brazil, and the one for visitors in Brazil.
+  defaultDomain: string;
+  brDomain: string;
+  // An HTML file served instead of index.html for app routes on brDomain, so
+  // link previews and search engines, which don't run the app, read that
+  // language's title and description (e.g. "/index.pt-BR.html").
+  brIndex?: string;
+}
+
+// Search engines and link previews must see each domain as it is: a crawler
+// from the US redirected away from brDomain could never index it.
+const CRAWLERS = /googlebot|bingbot|duckduckbot|yandex|baiduspider|applebot|facebookexternalhit|facebot|twitterbot|linkedinbot|slackbot|whatsapp|telegrambot|discordbot|pinterest/i;
+
+// Viewer-request function for an SPA served on two regional domains:
+//   1. Visitors are redirected to the domain for their country (302), keeping
+//      the path and query string, except crawlers and robots.txt/sitemap.xml.
+//   2. On brDomain, app routes (no dot in the last path segment) are served
+//      from brIndex when set; files pass through untouched.
+export function geoRedirectFunctionCode(options: GeoRedirectOptions): string {
+  const { defaultDomain, brDomain, brIndex } = options;
+  return `var CRAWLERS = ${CRAWLERS};
+
+${SEARCH_FUNCTION}
+
+function handler(event) {
+  var request = event.request;
+  var host = request.headers.host ? request.headers.host.value.toLowerCase() : "";
+  var uri = request.uri;
+  var agent = request.headers["user-agent"] ? request.headers["user-agent"].value : "";
+  var country = request.headers["cloudfront-viewer-country"] ? request.headers["cloudfront-viewer-country"].value : "";
+  var stays = uri === "/robots.txt" || uri === "/sitemap.xml" || CRAWLERS.test(agent);
+  if (country && !stays) {
+    if (country === "BR" && host === "${defaultDomain}") {
+      return { statusCode: 302, statusDescription: "Found", headers: { location: { value: "https://${brDomain}" + uri + search(request.querystring) } } };
+    }
+    if (country !== "BR" && host === "${brDomain}") {
+      return { statusCode: 302, statusDescription: "Found", headers: { location: { value: "https://${defaultDomain}" + uri + search(request.querystring) } } };
+    }
+  }
+  ${brIndex ? `if (host === "${brDomain}" && uri.slice(uri.lastIndexOf("/") + 1).indexOf(".") === -1) {
+    request.uri = "${brIndex}";
+  }` : ""}
   return request;
 }`;
 }
