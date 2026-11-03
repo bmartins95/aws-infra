@@ -33,10 +33,14 @@ web:
   geoRedirect:
     defaultDomain: datum.bumalabs.net
     brDomain: datum.bumalabs.com.br
+    # The web build's copy of index.html with the Portuguese title, description and share card (Item 40).
+    brIndex: /index.pt-BR.html
 
 # SES sender for support notifications (Item 38 feedback).
 email:
   domain: datum.bumalabs.net
+  # DMARC reports for 2 weeks before moving to p=quarantine (Item 40).
+  dmarcReports: support@bumalabs.net
 
 # CloudWatch dashboard and alarms (Item 39). The quota alarms add up every
 # stage, because dev, stg and prod share the CoinGecko, Zerion and Alchemy keys
