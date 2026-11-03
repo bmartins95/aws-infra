@@ -35,6 +35,7 @@ observability:
     zerion: {}
     alchemy: {}
     helius: {}
+    frankfurter: {}
     paddle: {}
     ses: {}
   counters:
