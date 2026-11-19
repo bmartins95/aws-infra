@@ -69,6 +69,7 @@ observability:
       quotaStages: [dev, stg, prod]
     frankfurter: {}
     paddle: {}
+    stripe: {}
     ses: {}
   counters:
     ConnectionSyncFailures: { threshold: 5, periodMinutes: 60 }
