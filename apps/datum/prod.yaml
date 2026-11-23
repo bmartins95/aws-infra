@@ -39,7 +39,7 @@ web:
 # SES sender for support notifications (Item 38 feedback).
 email:
   domain: datum.bumalabs.net
-  # DMARC reports for 2 weeks before moving to p=quarantine (Item 40).
+  # Daily DMARC reports. The policy is p=quarantine since 2026-11-23 (Item 40).
   dmarcReports: support@bumalabs.net
 
 # CloudWatch dashboard and alarms (Item 39). The quota alarms add up every
