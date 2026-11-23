@@ -1,3 +1,5 @@
+import { auroraSpec } from "./aurora-spec.ts";
+
 export function createPlatform(stage: string) {
   // NAT instance (cheap t4g.nano) gives Lambdas in private subnets outbound internet.
   // Required so the backend can reach public endpoints from inside the VPC: Cognito
@@ -26,6 +28,7 @@ export function createPlatform(stage: string) {
     egress: [{ protocol: "-1", fromPort: 0, toPort: 0, cidrBlocks: ["0.0.0.0/0"], description: "All outbound" }],
   });
 
+  const aurora = auroraSpec(stage);
   const db = new sst.aws.Postgres.v1("MainDb", {
     vpc,
     scaling: { min: "0 ACU", max: "4 ACU" },
@@ -33,6 +36,8 @@ export function createPlatform(stage: string) {
       cluster: (args) => {
         // Replace SST's auto-created SG with our explicit DbSg so Lambda can connect
         args.vpcSecurityGroupIds = [dbSg.id];
+        args.storageEncrypted = aurora.storageEncrypted;
+        args.snapshotIdentifier = aurora.snapshotIdentifier;
       },
     },
   });
