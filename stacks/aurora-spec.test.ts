@@ -2,17 +2,29 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { auroraSpec } from "./aurora-spec.ts";
 
-test("dev is encrypted, restored from its snapshot", () => {
+test("dev is restored from its snapshot, pauses, and keeps 1 day of backups", () => {
   assert.deepEqual(auroraSpec("dev"), {
-    storageEncrypted: true,
     snapshotIdentifier: "datum-dev-pre-encryption-2026-11-23",
+    minAcu: 0,
+    backupRetentionPeriod: 1,
+    deletionProtection: false,
   });
 });
 
-test("prod stays on its unencrypted cluster until its own swap", () => {
-  assert.deepEqual(auroraSpec("prod"), { storageEncrypted: false, snapshotIdentifier: undefined });
+test("prod is restored from its snapshot, stays awake, and is protected", () => {
+  assert.deepEqual(auroraSpec("prod"), {
+    snapshotIdentifier: "datum-prod-pre-encryption-2026-11-23",
+    minAcu: 0.5,
+    backupRetentionPeriod: 7,
+    deletionProtection: true,
+  });
 });
 
-test("a new stage is created encrypted and empty", () => {
-  assert.deepEqual(auroraSpec("stg"), { storageEncrypted: true, snapshotIdentifier: undefined });
+test("a new stage starts empty and pauses", () => {
+  assert.deepEqual(auroraSpec("stg"), {
+    snapshotIdentifier: undefined,
+    minAcu: 0,
+    backupRetentionPeriod: 1,
+    deletionProtection: false,
+  });
 });
