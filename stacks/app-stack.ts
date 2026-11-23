@@ -69,9 +69,8 @@ export interface AppConfig {
     // Email identities are account-wide, so list each address in only one
     // stage's YAML, or the second stage's deploy fails on a duplicate.
     verifyRecipients?: string[];
-    // Where receiving servers send their daily DMARC reports (the rua tag), so
-    // the policy can be tightened once they show SPF and DKIM passing. A mailbox
-    // on another organizational domain would also have to authorize it.
+    // Where receiving servers send their daily DMARC reports (the rua tag). A
+    // mailbox on another organizational domain would also have to authorize it.
     dmarcReports?: string;
   };
   // A CloudWatch dashboard and alarms for this stage, fed by the
@@ -407,7 +406,8 @@ function createEmail(email: NonNullable<AppConfig["email"]>, prefix: string, par
     name: `_dmarc.${email.domain}`,
     type: "TXT",
     ttl: 1800,
-    records: [email.dmarcReports ? `v=DMARC1; p=none; rua=mailto:${email.dmarcReports}` : "v=DMARC1; p=none"],
+    // Quarantine since Datum's reports showed SES's DKIM and MAIL FROM SPF aligned (Item 40, 2026-11-23).
+    records: [email.dmarcReports ? `v=DMARC1; p=quarantine; rua=mailto:${email.dmarcReports}` : "v=DMARC1; p=quarantine"],
   });
   // A MAIL FROM on the sending domain aligns SPF with the From address, so DMARC passes on SPF as well as DKIM.
   const mailFrom = `mail.${email.domain}`;
