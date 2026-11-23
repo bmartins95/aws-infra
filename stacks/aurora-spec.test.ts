@@ -2,10 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { auroraSpec } from "./aurora-spec.ts";
 
-test("dev is encrypted, restored from its encrypted snapshot", () => {
+test("dev is encrypted, restored from its snapshot", () => {
   assert.deepEqual(auroraSpec("dev"), {
     storageEncrypted: true,
-    snapshotIdentifier: "datum-dev-encrypted-2026-11-23",
+    snapshotIdentifier: "datum-dev-pre-encryption-2026-11-23",
   });
 });
 

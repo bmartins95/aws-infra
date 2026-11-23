@@ -7,12 +7,12 @@ export interface AuroraSpec {
 }
 
 // Stages still on their original unencrypted cluster. A stage leaves this list in the
-// same change that names its encrypted snapshot below, or it gets a new empty cluster.
+// same change that names its snapshot below, or it gets a new empty cluster.
 const UNENCRYPTED_STAGES = new Set(["prod"]);
 
 // Changing or removing a stage's snapshot replaces its cluster, so entries are permanent.
 const RESTORED_FROM: Record<string, string> = {
-  dev: "datum-dev-encrypted-2026-11-23",
+  dev: "datum-dev-pre-encryption-2026-11-23",
 };
 
 export function auroraSpec(stage: string): AuroraSpec {

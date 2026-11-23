@@ -29,6 +29,7 @@ export function createPlatform(stage: string) {
   });
 
   const aurora = auroraSpec(stage);
+  const rdsKey = aws.kms.getAliasOutput({ name: "alias/aws/rds" });
   const db = new sst.aws.Postgres.v1("MainDb", {
     vpc,
     scaling: { min: "0 ACU", max: "4 ACU" },
@@ -38,6 +39,8 @@ export function createPlatform(stage: string) {
         args.vpcSecurityGroupIds = [dbSg.id];
         args.storageEncrypted = aurora.storageEncrypted;
         args.snapshotIdentifier = aurora.snapshotIdentifier;
+        // A restore from an unencrypted snapshot is only encrypted when it names a key.
+        if (aurora.storageEncrypted) args.kmsKeyId = rdsKey.targetKeyArn;
       },
     },
   });
