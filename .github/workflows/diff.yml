@@ -35,7 +35,7 @@ jobs:
 
       - name: Unit tests
         if: matrix.stage == 'dev'
-        run: node --experimental-strip-types --test stacks/web-router.test.ts stacks/observability-spec.test.ts stacks/cognito-waf-spec.test.ts stacks/aurora-spec.test.ts
+        run: node --experimental-strip-types --test stacks/web-router.test.ts stacks/observability-spec.test.ts stacks/cognito-waf-spec.test.ts stacks/aurora-spec.test.ts stacks/email-spec.test.ts
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v6
