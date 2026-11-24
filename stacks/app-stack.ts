@@ -2,6 +2,7 @@ import { basicAuthFunctionCode, geoRedirectFunctionCode, staticRouterFunctionCod
 import type { ObservabilityConfig } from "./observability-spec.ts";
 import type { CognitoWafConfig } from "./cognito-waf-spec.ts";
 import { createAuthWaf } from "./cognito-waf.ts";
+import { dmarcInboxAddress, dmarcRecord } from "./email-spec.ts";
 
 export interface AppConfig {
   name: string;
@@ -72,6 +73,10 @@ export interface AppConfig {
     // Where receiving servers send their daily DMARC reports (the rua tag). A
     // mailbox on another organizational domain would also have to authorize it.
     dmarcReports?: string;
+    // Receive dmarcReports into an S3 bucket, through an MX on this domain and an
+    // SES receipt rule. SES has one active receipt rule set per account and
+    // region, so only one stage's YAML sets it and the others point at its address.
+    receiveDmarcReports?: boolean;
   };
   // A CloudWatch dashboard and alarms for this stage, fed by the
   // bmartins95/observability clients. Alarms notify the stage's alerts topic.
@@ -406,9 +411,10 @@ function createEmail(email: NonNullable<AppConfig["email"]>, prefix: string, par
     name: `_dmarc.${email.domain}`,
     type: "TXT",
     ttl: 1800,
-    // Quarantine since Datum's reports showed SES's DKIM and MAIL FROM SPF aligned (Item 40, 2026-11-23).
-    records: [email.dmarcReports ? `v=DMARC1; p=quarantine; rua=mailto:${email.dmarcReports}` : "v=DMARC1; p=quarantine"],
+    records: [dmarcRecord(email)],
   });
+  const inboxAddress = dmarcInboxAddress(email);
+  if (inboxAddress) createDmarcInbox(email.domain, inboxAddress, prefix, zone.zoneId);
   // A MAIL FROM on the sending domain aligns SPF with the From address, so DMARC passes on SPF as well as DKIM.
   const mailFrom = `mail.${email.domain}`;
   new aws.sesv2.EmailIdentityMailFromAttributes(`${prefix}EmailMailFrom`, {
@@ -457,6 +463,58 @@ function createEmail(email: NonNullable<AppConfig["email"]>, prefix: string, par
     overwrite: true,
   });
   return { domain: email.domain, identity, policy };
+}
+
+function createDmarcInbox(domain: string, address: string, prefix: string, zoneId: $util.Input<string>) {
+  const accountId = aws.getCallerIdentityOutput({}).accountId;
+  const region = aws.getRegionOutput({}).name;
+  const bucket = new aws.s3.BucketV2(`${prefix}DmarcReports`, {});
+  new aws.s3.BucketPublicAccessBlock(`${prefix}DmarcReportsPublicAccess`, {
+    bucket: bucket.id,
+    blockPublicAcls: true,
+    blockPublicPolicy: true,
+    ignorePublicAcls: true,
+    restrictPublicBuckets: true,
+  });
+  new aws.s3.BucketLifecycleConfigurationV2(`${prefix}DmarcReportsExpiry`, {
+    bucket: bucket.id,
+    rules: [{ id: "expire-after-a-year", status: "Enabled", filter: {}, expiration: { days: 365 } }],
+  });
+  const ruleSet = new aws.ses.ReceiptRuleSet(`${prefix}InboundRules`, { ruleSetName: `${prefix}-inbound` });
+  const policy = new aws.s3.BucketPolicy(`${prefix}DmarcReportsPolicy`, {
+    bucket: bucket.id,
+    policy: $util.jsonStringify({
+      Version: "2012-10-17",
+      Statement: [{
+        Effect: "Allow",
+        Principal: { Service: "ses.amazonaws.com" },
+        Action: "s3:PutObject",
+        Resource: $util.interpolate`${bucket.arn}/*`,
+        Condition: {
+          StringEquals: { "aws:SourceAccount": accountId },
+          ArnLike: { "aws:SourceArn": $util.interpolate`arn:aws:ses:${region}:${accountId}:receipt-rule-set/${ruleSet.ruleSetName}:receipt-rule/*` },
+        },
+      }],
+    }),
+  });
+  // SES checks it can write to the bucket when the rule is created, so the policy must exist first.
+  new aws.ses.ReceiptRule(`${prefix}DmarcReportsRule`, {
+    name: "dmarc-reports",
+    ruleSetName: ruleSet.ruleSetName,
+    recipients: [address],
+    enabled: true,
+    scanEnabled: true,
+    tlsPolicy: "Optional",
+    s3Actions: [{ position: 1, bucketName: bucket.bucket, objectKeyPrefix: "dmarc/" }],
+  }, { dependsOn: [policy] });
+  new aws.ses.ActiveReceiptRuleSet(`${prefix}InboundActive`, { ruleSetName: ruleSet.ruleSetName });
+  new aws.route53.Record(`${prefix}EmailInboundMx`, {
+    zoneId,
+    name: domain,
+    type: "MX",
+    ttl: 1800,
+    records: [$util.interpolate`10 inbound-smtp.${region}.amazonaws.com`],
+  });
 }
 
 // Written by the app's own deploy, which runs after this stack, so the first
