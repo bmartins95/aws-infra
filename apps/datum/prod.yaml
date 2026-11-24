@@ -39,8 +39,10 @@ web:
 # SES sender for support notifications (Item 38 feedback).
 email:
   domain: datum.bumalabs.net
-  # Daily DMARC reports. The policy is p=quarantine since 2026-11-23 (Item 40).
-  dmarcReports: support@bumalabs.net
+  # Daily DMARC reports, quarantine since 2026-11-23. Every stage's reports land in prod's S3
+  # inbox: Gmail rate-limited them when Cloudflare forwarded support@bumalabs.net (Item 40).
+  dmarcReports: dmarc@datum.bumalabs.net
+  receiveDmarcReports: true
 
 # CloudWatch dashboard and alarms (Item 39). The quota alarms add up every
 # stage, because dev, stg and prod share the CoinGecko, Zerion and Alchemy keys
