@@ -49,6 +49,7 @@ observability:
     sefin: {}
   counters:
     ConnectionSyncFailures: { threshold: 5, periodMinutes: 60 }
+    WalletPreviewFailures: { threshold: 5, periodMinutes: 60 }
     ChainBalanceDrift: { threshold: 5, periodMinutes: 1440 }
     ConnectionRebuildFailures: { threshold: 3, periodMinutes: 1440 }
     AccountPurgeFailures: { threshold: 1, periodMinutes: 1440 }
