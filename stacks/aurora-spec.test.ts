@@ -11,10 +11,10 @@ test("dev is restored from its snapshot, pauses, and keeps 1 day of backups", ()
   });
 });
 
-test("prod is restored from its snapshot, stays awake, and is protected", () => {
+test("prod is restored from its snapshot, pauses, and is protected", () => {
   assert.deepEqual(auroraSpec("prod"), {
     snapshotIdentifier: "datum-prod-pre-encryption-2026-11-23",
-    minAcu: 0.5,
+    minAcu: 0,
     backupRetentionPeriod: 7,
     deletionProtection: true,
   });
