@@ -7,9 +7,6 @@ cognito:
   facebookEnabled: true
   # Cognito's sign-up and reset codes come from the `email` identity, rendered by the backend's AuthEmail Lambda (Item 42).
   sendFromSes: true
-  # Rate-limits sign-in, sign-up and reset calls per IP (Item 35).
-  waf:
-    rateLimit: 100
   web:
     callbackUrls:
       - https://datum.bumalabs.net/auth/callback
@@ -44,41 +41,33 @@ email:
   dmarcReports: dmarc@datum.bumalabs.net
   receiveDmarcReports: true
 
-# CloudWatch dashboard and alarms (Item 39). The quota alarms add up every
-# stage, because dev, stg and prod share the CoinGecko, Zerion and Alchemy keys
-# and Helius credits are per account. Alchemy and Helius report no remaining
-# quota, so their alarms count the units the backend reports (Item 41).
+# CloudWatch dashboard and alarms (Item 39). Since Item 56, only prod runs and Datum sells
+# nothing: the payment and NFS-e alarms are gone, and the quotas are the free tiers'.
+# Alchemy and Helius report no remaining quota, so their alarms count the units the
+# backend reports (Item 41).
 observability:
   functionPrefix: crypto-assist-backend-prod
   # SES bounce and complaint rates are account-wide, so only prod alarms on them.
   sesReputation: true
   providers:
-    # The Basic plan's monthly credits belong to the CoinGecko account, so every stage's key spends them.
+    # The Demo plan's 10,000 calls a month.
     coingecko:
-      monthlyQuota: 100000
-      quotaStages: [dev, stg, prod]
-    zerion:
-      minRemainingPct: 20
-      quotaStages: [dev, stg, prod]
-    # A monthly budget on Pay As You Go (50M units, about $26), not a plan limit.
+      monthlyQuota: 10000
+      quotaStages: [prod]
+    # The free tier's 30M compute units a month.
     alchemy:
-      monthlyQuota: 50000000
+      monthlyQuota: 30000000
       quotaMetric: AlchemyComputeUnits
-      quotaStages: [dev, stg, prod]
+      quotaStages: [prod]
     helius:
       monthlyQuota: 1000000
       quotaMetric: HeliusCredits
-      quotaStages: [dev, stg, prod]
+      quotaStages: [prod]
     frankfurter: {}
-    paddle: {}
-    stripe: {}
     ses: {}
-    sefin: {}
   counters:
     ConnectionSyncFailures: { threshold: 5, periodMinutes: 60 }
     WalletPreviewFailures: { threshold: 5, periodMinutes: 60 }
     ChainBalanceDrift: { threshold: 5, periodMinutes: 1440 }
     ConnectionRebuildFailures: { threshold: 3, periodMinutes: 1440 }
     AccountPurgeFailures: { threshold: 1, periodMinutes: 1440 }
-    NfseFailures: { threshold: 1, periodMinutes: 1440 }
-    NfseCertificateExpiring: { threshold: 1, periodMinutes: 1440 }
