@@ -41,33 +41,5 @@ email:
   dmarcReports: dmarc@datum.bumalabs.net
   receiveDmarcReports: true
 
-# CloudWatch dashboard and alarms (Item 39). Since Item 56, only prod runs and Datum sells
-# nothing: the payment and NFS-e alarms are gone, and the quotas are the free tiers'.
-# Alchemy and Helius report no remaining quota, so their alarms count the units the
-# backend reports (Item 41).
-observability:
-  functionPrefix: crypto-assist-backend-prod
-  # SES bounce and complaint rates are account-wide, so only prod alarms on them.
-  sesReputation: true
-  providers:
-    # The Demo plan's 10,000 calls a month.
-    coingecko:
-      monthlyQuota: 10000
-      quotaStages: [prod]
-    # The free tier's 30M compute units a month.
-    alchemy:
-      monthlyQuota: 30000000
-      quotaMetric: AlchemyComputeUnits
-      quotaStages: [prod]
-    helius:
-      monthlyQuota: 1000000
-      quotaMetric: HeliusCredits
-      quotaStages: [prod]
-    frankfurter: {}
-    ses: {}
-  counters:
-    ConnectionSyncFailures: { threshold: 5, periodMinutes: 60 }
-    WalletPreviewFailures: { threshold: 5, periodMinutes: 60 }
-    ChainBalanceDrift: { threshold: 5, periodMinutes: 1440 }
-    ConnectionRebuildFailures: { threshold: 3, periodMinutes: 1440 }
-    AccountPurgeFailures: { threshold: 1, periodMinutes: 1440 }
+# No `observability:` block since Item 56 (2026-12-17): Datum runs only for Bruno, so prod has no
+# CloudWatch alarms or dashboard. The backend still emits its metrics, which stay in CloudWatch.
